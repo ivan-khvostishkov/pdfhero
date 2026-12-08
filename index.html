@@ -304,6 +304,9 @@
     #present-controls #btn-download-screenshots { padding: 9px 12px; }
 
     #btn-save:hover { background: #1a4a7a; }
+
+    #clean-metadata-label { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+    #clean-metadata-label input { accent-color: #e94560; margin: 0; }
     #btn-download-screenshots:not(:disabled):hover { background: #1a4a7a; }
 
     /* Transient capture confirmation, shown over the slide in presenter view.
@@ -559,7 +562,11 @@
       <button id="btn-present" disabled>Present as a hero</button>
       <label for="start-page-input">Start page:</label>
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
-      <button id="btn-save" disabled>Save with annotations</button>
+      <button id="btn-save" disabled>Save hero copy</button>
+      <label id="clean-metadata-label" for="clean-metadata-input"
+             title="Strip author, dates, tool history, XMP, private app data, photo EXIF/GPS and old revisions from the saved copy">
+        <input type="checkbox" id="clean-metadata-input" disabled /> Clean metadata
+      </label>
       <button id="btn-download-screenshots" disabled>Download screenshots</button>
     </div>
 
@@ -3169,10 +3176,11 @@
     function updateSaveButton() {
       const btn = document.getElementById('btn-save');
       const inked = hasAnnotations();
-      btn.disabled = AppState.pdfBytes == null || !(inked || AppState.builtFromImages);
-      btn.textContent = (AppState.builtFromImages && !inked)
-        ? 'Save'
-        : 'Save with annotations';
+      // A hero copy is worth saving without ink too: it is a fresh rewrite,
+      // signed by PDFhero and optionally cleaned of metadata.
+      btn.disabled = AppState.pdfBytes == null;
+      btn.textContent = inked ? 'Save with annotations' : 'Save hero copy';
+      document.getElementById('clean-metadata-input').disabled = AppState.pdfBytes == null;
     }
 
     // ── About dialog ─────────────────────────────────────────────
@@ -4508,13 +4516,237 @@
       }
     }
 
+    // ── Hero copy: branding and metadata cleaning ─────────────────
+    //
+    // Every saved file is a fresh rewrite by pdf-lib, signed in its Info
+    // dictionary as made by PDFhero. With "Clean metadata" ticked it is also
+    // stripped of what documents carry about their past: who wrote them, when,
+    // with which tools, private application data, the camera and GPS details
+    // inside embedded photos, and old revisions of objects left behind by
+    // incremental saves.
+
+    /** The signature PDFhero writes into Creator and Producer. */
+    const heroBrand = () => `PDFhero by NoSocial.Net${appVersion ? ` v${appVersion}` : ''}`;
+
+    /**
+     * A random UUID. crypto.randomUUID() exists only in secure contexts, and
+     * PDFhero is also opened over plain http on a local network.
+     * @returns {string}
+     */
+    function uuid4() {
+      if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+      const b = crypto.getRandomValues(new Uint8Array(16));
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+    }
+
+    /** Info keys that state a standard the file conforms to — kept when cleaning. */
+    const INFO_KEYS_KEPT = new Set(['GTS_PDFXVersion', 'GTS_PDFXConformance', 'Trapped']);
+
+    /** Dictionary keys holding metadata or private application data. */
+    const PRIVATE_KEYS = ['Metadata', 'PieceInfo', 'LastModified'];
+
+    const xmlEscape = (s) => String(s).replace(/[<>&"']/g, (c) =>
+      ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+
+    /**
+     * Remove the metadata segments from a baseline/progressive JPEG: APP1
+     * (EXIF — camera, timestamps, GPS — and XMP), APP12 and APP13 (IPTC,
+     * Photoshop), and comments. APP14 stays: it says whether a CMYK JPEG is
+     * inverted, so dropping it would change the colours. APP2 (ICC) stays
+     * too, for the same reason.
+     *
+     * @param {Uint8Array} jpg
+     * @returns {Uint8Array|null}  The stripped JPEG, or null if it is not
+     *          one this can walk safely (then it is left untouched)
+     */
+    function stripJpegMetadata(jpg) {
+      if (jpg.length < 4 || jpg[0] !== 0xFF || jpg[1] !== 0xD8) return null;
+      const keep = [jpg.subarray(0, 2)];
+      let at = 2;
+      let removed = false;
+      while (at + 4 <= jpg.length) {
+        if (jpg[at] !== 0xFF) return null;
+        const marker = jpg[at + 1];
+        if (marker === 0xFF) { at++; continue; }          // fill byte
+        if (marker === 0xDA) {                             // start of scan: the rest is image data
+          keep.push(jpg.subarray(at));
+          break;
+        }
+        const len = (jpg[at + 2] << 8) | jpg[at + 3];
+        if (len < 2 || at + 2 + len > jpg.length) return null;
+        const drop = marker === 0xE1 || marker === 0xEC || marker === 0xED || marker === 0xFE;
+        if (drop) removed = true;
+        else keep.push(jpg.subarray(at, at + 2 + len));
+        at += 2 + len;
+      }
+      if (!removed) return null;
+      const out = new Uint8Array(keep.reduce((n, part) => n + part.length, 0));
+      let o = 0;
+      for (const part of keep) { out.set(part, o); o += part.length; }
+      return out;
+    }
+
+    /**
+     * Strip a document of identifying metadata and give it a fresh, branded
+     * Info dictionary and XMP packet.
+     *
+     *  - Info: everything goes except the PDF/X keys and /Trapped; Title
+     *    becomes the file name (PDF/X and PDF/A require one), Creator and
+     *    Producer the PDFhero signature, both dates now.
+     *  - XMP: every /Metadata stream (document, page, image level) and every
+     *    /PieceInfo (Illustrator, Photoshop and InDesign keep private copies
+     *    of their own data there) is removed; the catalog gets a new packet
+     *    that agrees with Info and still declares PDF/X or PDF/A conformance
+     *    when the original did, so a print-ready file stays one.
+     *  - Embedded JPEGs lose their EXIF/XMP/IPTC segments.
+     *  - Objects nothing refers to any more — old revisions from incremental
+     *    saves, the stripped metadata itself — are dropped from the output.
+     *
+     * @param {PDFDocument} doc   pdf-lib document, loaded with updateMetadata false
+     * @param {{title: string, pdfx: string|null}} opts
+     * @returns {Promise<{jpegsStripped: number, objectsDropped: number}>}
+     */
+    async function cleanMetadata(doc, opts) {
+      const { PDFName, PDFDict, PDFArray, PDFRef, PDFStream, PDFRawStream,
+              decodePDFRawStream } = PDFLib;
+      const context = doc.context;
+
+      // Conformance the old XMP declared, read before it is thrown away.
+      let pdfx = opts.pdfx;
+      let pdfaPart = null;
+      let pdfaConformance = null;
+      try {
+        const xmp = doc.catalog.lookup(PDFName.of('Metadata'));
+        if (xmp instanceof PDFRawStream) {
+          const xml = new TextDecoder().decode(decodePDFRawStream(xmp).decode());
+          const tag = (name) => {
+            const m = new RegExp(`${name}(?:>([^<]+)<|\\s*=\\s*"([^"]+)")`).exec(xml);
+            return m ? (m[1] ?? m[2]).trim() : null;
+          };
+          pdfx = tag('pdfxid:GTS_PDFXVersion') ?? pdfx;
+          pdfaPart = tag('pdfaid:part');
+          pdfaConformance = tag('pdfaid:conformance');
+        }
+      } catch (err) {
+        console.warn('Reading the old XMP failed:', err);
+      }
+
+      // ── Info dictionary ───────────────────────────────────────────
+      const info = doc.getInfoDict();
+      for (const key of info.keys()) {
+        if (!INFO_KEYS_KEPT.has(key.decodeText())) info.delete(key);
+      }
+      const now = new Date();
+      const brand = heroBrand();
+      doc.setTitle(opts.title);
+      doc.setCreator(brand);
+      doc.setProducer(brand);
+      doc.setCreationDate(now);
+      doc.setModificationDate(now);
+
+      // ── Walk everything reachable; strip private keys, EXIF ──────
+      const trailer = context.trailerInfo;
+      const live = new Set();
+      const work = [trailer.Root, trailer.Info, trailer.Encrypt].filter(Boolean);
+      let jpegsStripped = 0;
+      while (work.length) {
+        let obj = work.pop();
+        let ref = null;
+        if (obj instanceof PDFRef) {
+          if (live.has(obj.tag)) continue;
+          live.add(obj.tag);
+          ref = obj;
+          obj = context.lookup(obj);
+        }
+        if (obj instanceof PDFStream) {
+          const dict = obj.dict;
+          const filter = dict.get(PDFName.of('Filter'));
+          const isDct = filter === PDFName.of('DCTDecode') ||
+            (filter instanceof PDFArray && filter.size() === 1 &&
+             filter.get(0) === PDFName.of('DCTDecode'));
+          if (ref && isDct && obj instanceof PDFRawStream) {
+            const stripped = stripJpegMetadata(obj.contents);
+            if (stripped) {
+              context.assign(ref, PDFRawStream.of(dict, stripped));
+              jpegsStripped++;
+            }
+          }
+          obj = dict;
+        }
+        if (obj instanceof PDFDict) {
+          for (const key of PRIVATE_KEYS) obj.delete(PDFName.of(key));
+          for (const value of obj.values()) work.push(value);
+        } else if (obj instanceof PDFArray) {
+          for (let i = 0; i < obj.size(); i++) work.push(obj.get(i));
+        }
+      }
+
+      // ── Drop what is no longer referenced ────────────────────────
+      let objectsDropped = 0;
+      for (const [ref] of context.enumerateIndirectObjects()) {
+        if (!live.has(ref.tag)) { context.delete(ref); objectsDropped++; }
+      }
+
+      // ── Fresh XMP, in step with Info ─────────────────────────────
+      const iso = now.toISOString();
+      const ns = [
+        'xmlns:xmp="http://ns.adobe.com/xap/1.0/"',
+        'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"',
+        'xmlns:dc="http://purl.org/dc/elements/1.1/"',
+        'xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"',
+      ];
+      const props = [
+        `<xmp:CreatorTool>${xmlEscape(brand)}</xmp:CreatorTool>`,
+        `<xmp:CreateDate>${iso}</xmp:CreateDate>`,
+        `<xmp:ModifyDate>${iso}</xmp:ModifyDate>`,
+        `<xmp:MetadataDate>${iso}</xmp:MetadataDate>`,
+        `<pdf:Producer>${xmlEscape(brand)}</pdf:Producer>`,
+        '<dc:format>application/pdf</dc:format>',
+        `<dc:title><rdf:Alt><rdf:li xml:lang="x-default">${xmlEscape(opts.title)}</rdf:li></rdf:Alt></dc:title>`,
+        `<xmpMM:DocumentID>uuid:${uuid4()}</xmpMM:DocumentID>`,
+        `<xmpMM:InstanceID>uuid:${uuid4()}</xmpMM:InstanceID>`,
+        '<xmpMM:VersionID>1</xmpMM:VersionID>',
+        '<xmpMM:RenditionClass>default</xmpMM:RenditionClass>',
+      ];
+      const trapped = info.get(PDFName.of('Trapped'));
+      if (trapped instanceof PDFName) props.push(`<pdf:Trapped>${trapped.decodeText()}</pdf:Trapped>`);
+      if (pdfx) {
+        ns.push('xmlns:pdfxid="http://www.npes.org/pdfx/ns/id/"');
+        props.push(`<pdfxid:GTS_PDFXVersion>${xmlEscape(pdfx)}</pdfxid:GTS_PDFXVersion>`);
+      }
+      if (pdfaPart) {
+        ns.push('xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"');
+        props.push(`<pdfaid:part>${xmlEscape(pdfaPart)}</pdfaid:part>`);
+        if (pdfaConformance) props.push(`<pdfaid:conformance>${xmlEscape(pdfaConformance)}</pdfaid:conformance>`);
+      }
+      const packet =
+        '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n' +
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n' +
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n' +
+        `<rdf:Description rdf:about="" ${ns.join(' ')}>\n` +
+        props.join('\n') + '\n' +
+        '</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end="w"?>';
+      // Uncompressed, as XMP is meant to be, so tools that scan for it find it.
+      const xmpStream = context.stream(new TextEncoder().encode(packet),
+                                       { Type: 'Metadata', Subtype: 'XML' });
+      doc.catalog.set(PDFName.of('Metadata'), context.register(xmpStream));
+
+      return { jpegsStripped, objectsDropped };
+    }
+
     // ── SaveModule ────────────────────────────────────────────────
 
     /**
-     * Embed all strokes as vector paths into the PDF and trigger download.
+     * Save a hero copy: the document rewritten by PDFhero, with any strokes
+     * embedded as vector paths, signed as made by PDFhero in Creator and
+     * Producer, and — with "Clean metadata" ticked — stripped of identifying
+     * metadata (see cleanMetadata()).
      *
-     * With no strokes it is a plain save, which is what the button does under
-     * its "Save" label for a document built from images.
+     * With no strokes it is still a full rewrite, which is what the button
+     * does under its "Save hero copy" label.
      * @returns {Promise<void>}
      */
     async function saveWithAnnotations() {
@@ -4524,7 +4756,9 @@
       }
       try {
         const { PDFDocument, rgb, LineCapStyle } = PDFLib;
-        const doc = await PDFDocument.load(AppState.pdfBytes);
+        // updateMetadata off: what goes into Info is decided below, not by
+        // pdf-lib's own defaults.
+        const doc = await PDFDocument.load(AppState.pdfBytes, { updateMetadata: false });
         const pages = doc.getPages();
 
         for (const [pageNum, strokes] of AppState.strokes) {
@@ -4607,7 +4841,18 @@
           }
         }
 
-        doc.setCreator(`PDFhero by NoSocial.Net${appVersion ? ` v${appVersion}` : ''}`);
+        const clean = document.getElementById('clean-metadata-input').checked;
+        if (clean) {
+          const report = await cleanMetadata(doc, {
+            title: AppState.originalFileName ?? 'document',
+            pdfx: AppState.meta?.pdfXLevel ?? null,
+          });
+          console.log('[PDFhero] metadata cleaned:', report);
+        } else {
+          doc.setCreator(heroBrand());
+          doc.setProducer(heroBrand());
+          doc.setModificationDate(new Date());
+        }
         const bytes    = await doc.save();
         const blob     = new Blob([bytes], { type: 'application/pdf' });
         const url      = URL.createObjectURL(blob);
@@ -4687,6 +4932,15 @@
 
     document.getElementById('btn-present').addEventListener('click', enterPresenterView);
     document.getElementById('btn-save').addEventListener('click', saveWithAnnotations);
+
+    // "Clean metadata" is a habit, not a per-file choice: remember it.
+    {
+      const cleanInput = document.getElementById('clean-metadata-input');
+      try { cleanInput.checked = localStorage.getItem('pdfhero.cleanMetadata') === '1'; } catch { /* private mode */ }
+      cleanInput.addEventListener('change', () => {
+        try { localStorage.setItem('pdfhero.cleanMetadata', cleanInput.checked ? '1' : '0'); } catch { /* ignore */ }
+      });
+    }
     document.getElementById('btn-download-screenshots').addEventListener('click', downloadScreenshots);
 
     // Show the current viewport size immediately (other fields stay empty until a file loads)
