@@ -80,6 +80,9 @@ nothing on the critical path that can drop the deck mid-sentence.
   revisions left behind by incremental saves. A fresh XMP packet replaces the
   old one, and it still declares PDF/X or PDF/A when the original did, so a
   print-ready file stays print-ready.
+- **Encrypted PDFs** that open without a password but restrict printing,
+  copying or editing are decrypted (by pdfcpu) before saving, so the hero
+  copy is written unencrypted.
 - **Save with annotations** — the same button once there is ink — writes the strokes into the PDF as *vector* paths —
   not a flattened screenshot — respecting the page's CropBox and `/Rotate`, so
   the ink lands where you drew it and stays sharp at any zoom.

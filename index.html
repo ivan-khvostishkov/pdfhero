@@ -4740,6 +4740,60 @@
     // ── SaveModule ────────────────────────────────────────────────
 
     /**
+     * Decrypt a PDF with pdfcpu, so pdf-lib can rewrite it.
+     *
+     * pdf-lib refuses encrypted input, and its `ignoreEncryption` option only
+     * skips the check: strings and streams stay encrypted while the new ink
+     * and metadata go in as plain text under an /Encrypt dictionary that
+     * still applies to them — a file readers show garbled or not at all.
+     *
+     * This handles the common case: documents that open without a password
+     * but carry an owner password restricting printing, copying or editing.
+     * A document that needs a password to open could not have been loaded in
+     * the first place.
+     *
+     * @param {Uint8Array} pdfBytes
+     * @returns {Promise<Uint8Array>}
+     * @throws {Error} When pdfcpu is unavailable or cannot decrypt the file
+     */
+    async function decryptPdf(pdfBytes) {
+      if (!pdfcpuReady) throw new Error('the PDF is encrypted and pdfcpu, which decrypts it, is not available');
+      const IN = '/in.pdf';
+      const OUT = '/out.pdf';
+      const { exitCode, stdout, stderr, readFile } = await runPdfcpu(
+        ['decrypt', '--conf', 'disable', '--offline', IN, OUT],
+        { [IN]: pdfBytes }
+      );
+      let out = null;
+      try { out = readFile(OUT); } catch { /* not written */ }
+      if (exitCode !== 0 || !out || out.length === 0) {
+        throw new Error(`the PDF is encrypted and could not be decrypted (${(stderr || stdout).trim() || `exit ${exitCode}`})`);
+      }
+      return new Uint8Array(out);
+    }
+
+    /**
+     * Load a document into pdf-lib, decrypting it first when it is encrypted.
+     * @param {Uint8Array} pdfBytes
+     * @returns {Promise<PDFDocument>}
+     */
+    async function loadForSaving(pdfBytes) {
+      const { PDFDocument, EncryptedPDFError } = PDFLib;
+      // updateMetadata off: what goes into Info is decided by the caller, not
+      // by pdf-lib's own defaults.
+      try {
+        return await PDFDocument.load(pdfBytes, { updateMetadata: false });
+      } catch (err) {
+        const encrypted = (EncryptedPDFError && err instanceof EncryptedPDFError) ||
+          /is encrypted/i.test(err?.message ?? '');
+        if (!encrypted) throw err;
+      }
+      const decrypted = await decryptPdf(pdfBytes);
+      console.log('[PDFhero] encrypted PDF decrypted for saving; the saved copy is not encrypted');
+      return PDFDocument.load(decrypted, { updateMetadata: false });
+    }
+
+    /**
      * Save a hero copy: the document rewritten by PDFhero, with any strokes
      * embedded as vector paths, signed as made by PDFhero in Creator and
      * Producer, and — with "Clean metadata" ticked — stripped of identifying
@@ -4755,10 +4809,8 @@
         return;
       }
       try {
-        const { PDFDocument, rgb, LineCapStyle } = PDFLib;
-        // updateMetadata off: what goes into Info is decided below, not by
-        // pdf-lib's own defaults.
-        const doc = await PDFDocument.load(AppState.pdfBytes, { updateMetadata: false });
+        const { rgb, LineCapStyle } = PDFLib;
+        const doc = await loadForSaving(AppState.pdfBytes);
         const pages = doc.getPages();
 
         for (const [pageNum, strokes] of AppState.strokes) {
