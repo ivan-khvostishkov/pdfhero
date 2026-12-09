@@ -70,7 +70,20 @@ nothing on the critical path that can drop the deck mid-sentence.
 
 ### Getting your work out
 
-- **Save with annotations** writes the strokes into the PDF as *vector* paths —
+- **Save hero copy** is available as soon as a document is open, ink or no
+  ink: a fresh rewrite of the PDF, signed as made by PDFhero in its Creator and
+  Producer fields. Tick **Clean metadata** (remembered between visits) to also
+  strip the copy of what it says about its past: author, title, subject,
+  keywords and dates; the XMP packets at document, page and image level;
+  private application data (`/PieceInfo`, where Illustrator and InDesign keep
+  their own copies); EXIF, GPS and IPTC inside embedded JPEGs; and old object
+  revisions left behind by incremental saves. A fresh XMP packet replaces the
+  old one, and it still declares PDF/X or PDF/A when the original did, so a
+  print-ready file stays print-ready.
+- **Encrypted PDFs** that open without a password but restrict printing,
+  copying or editing are decrypted (by pdfcpu) before saving, so the hero
+  copy is written unencrypted.
+- **Save with annotations** — the same button once there is ink — writes the strokes into the PDF as *vector* paths —
   not a flattened screenshot — respecting the page's CropBox and `/Rotate`, so
   the ink lands where you drew it and stays sharp at any zoom.
 - **Screenshots.** `S` (or a long press) captures the slide with its ink as a
@@ -86,13 +99,38 @@ and document properties — before you find out on stage:
 | | |
 |---|---|
 | **Viewport size** | the pixel size PDFhero will actually render into |
+| **File size** | |
+| **PDF version** | from the header, or the catalog's `/Version` when newer |
 | **Document size** | page geometry, in PDF points |
 | **Page count** | |
-| **Creator** | what produced the file |
+| **Orientation** | portrait vs landscape page counts (with `/Rotate` applied) and the page proportions, e.g. 16:9 |
+| **Creator** | the application the document was made in |
+| **Producer** | the software that wrote the PDF |
+| **Created / Modified** | the document's dates, and its author |
+| **Embedded images** | image objects stored in the file (soft masks not counted twice) |
+| **OCR text layer** | whether scanned pages carry searchable text |
+| **Redactions** | blacked-out content, and what kind — see below |
 | **PDF/X level** | e.g. PDF/X-4 — the standard the file claims |
 | **Output intent** | the rendering condition the colours are defined against |
 | **ICC profiles** | the *names* of the profiles actually embedded |
 | **Metadata source** | which reader each field came from |
+
+Orientation, OCR and redactions come from looking at the pages themselves, so
+they fill in a moment after the rest, in the background (up to the first 300
+pages; paused while you present). The redaction check renders each page and
+looks for solid black boxes, then compares them with the text layer:
+
+- **Black boxes over live text — still recoverable!** The box was drawn on top
+  of text that is still there and can be selected, copied or extracted: a
+  redaction that is not one.
+- **Redact annotations not applied** — marked for redaction, never carried out.
+- **Burned into scanned image** — the box is part of the scan; the text is gone.
+- **Opaque boxes, no text underneath** — a born-digital redaction done properly.
+- **FOIA exemption codes** — labels like `(b)(6)` printed beside redactions in
+  US government releases.
+
+It is a heuristic: it finds black (not white) masking, and checking your own
+redactions still deserves a proper tool.
 
 Two readers run over every file: pdfcpu compiled to WebAssembly, and a direct
 parser for the fields pdfcpu does not report. Whichever answered is recorded

@@ -208,6 +208,10 @@
     .meta-row.meta-viewport-row .meta-label { color: #7fbce8; }
     .meta-row.meta-viewport-row #meta-viewport { color: #cfe6f8; font-weight: 600; }
 
+    /* Redaction findings: a warning when masked text is still recoverable. */
+    .meta-warn { color: #ff6b6b; font-weight: 600; }
+    .meta-pending { color: #888; font-style: italic; }
+
     .meta-source-pdfcpu   { color: #4caf8a; }  /* green-ish: full pdfcpu */
     .meta-source-fallback { color: #e0a040; }  /* amber: direct parsing only */
     .meta-source-partial  { color: #b0b040; }  /* yellow: mixed */
@@ -300,6 +304,9 @@
     #present-controls #btn-download-screenshots { padding: 9px 12px; }
 
     #btn-save:hover { background: #1a4a7a; }
+
+    #clean-metadata-label { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+    #clean-metadata-label input { accent-color: #e94560; margin: 0; }
     #btn-download-screenshots:not(:disabled):hover { background: #1a4a7a; }
 
     /* Transient capture confirmation, shown over the slide in presenter view.
@@ -531,9 +538,18 @@
     <div id="metadata-panel" role="region" aria-label="PDF metadata">
       <span class="meta-filename" id="meta-filename">No file selected</span>
       <div class="meta-row meta-viewport-row"><span class="meta-label">Viewport size</span><span id="meta-viewport"></span></div>
+      <div class="meta-row"><span class="meta-label">File size</span><span id="meta-file-size"></span></div>
+      <div class="meta-row"><span class="meta-label">PDF version</span><span id="meta-pdf-version"></span></div>
       <div class="meta-row"><span class="meta-label">Document size</span><span id="meta-size"></span></div>
       <div class="meta-row"><span class="meta-label">Page count</span><span id="meta-page-count"></span></div>
+      <div class="meta-row"><span class="meta-label">Orientation</span><span id="meta-orientation"></span></div>
       <div class="meta-row"><span class="meta-label">Creator</span><span id="meta-creator"></span></div>
+      <div class="meta-row"><span class="meta-label">Producer</span><span id="meta-producer"></span></div>
+      <div class="meta-row"><span class="meta-label">Created</span><span id="meta-created"></span></div>
+      <div class="meta-row"><span class="meta-label">Modified</span><span id="meta-modified"></span></div>
+      <div class="meta-row"><span class="meta-label">Embedded images</span><span id="meta-images"></span></div>
+      <div class="meta-row"><span class="meta-label">OCR text layer</span><span id="meta-ocr"></span></div>
+      <div class="meta-row"><span class="meta-label">Redactions</span><span id="meta-redaction"></span></div>
       <div class="meta-row"><span class="meta-label">PDF/X level</span><span id="meta-pdfx"></span></div>
       <div class="meta-row"><span class="meta-label">Output intent</span><span id="meta-output-intent"></span></div>
       <div class="meta-row"><span class="meta-label">ICC profiles</span><span id="meta-icc"></span></div>
@@ -546,7 +562,11 @@
       <button id="btn-present" disabled>Present as a hero</button>
       <label for="start-page-input">Start page:</label>
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
-      <button id="btn-save" disabled>Save with annotations</button>
+      <button id="btn-save" disabled>Save hero copy</button>
+      <label id="clean-metadata-label" for="clean-metadata-input"
+             title="Strip author, dates, tool history, XMP, private app data, photo EXIF/GPS and old revisions from the saved copy">
+        <input type="checkbox" id="clean-metadata-input" disabled /> Clean metadata
+      </label>
       <button id="btn-download-screenshots" disabled>Download screenshots</button>
     </div>
 
@@ -1809,10 +1829,22 @@
         height: null,          // points
         pageCount: null,
         creator: null,
+        producer: null,
+        author: null,
+        creationDate: null,    // display string, e.g. "2024-03-01 14:02 +01:00"
+        modDate: null,
+        pdfVersion: null,      // e.g. "1.7"
+        fileSize: null,        // bytes
+        imageCount: null,      // image XObjects stored in the file
         pdfXLevel: null,
         outputIntent: null,    // e.g. "US Web Coated (SWOP) v2"
         iccProfiles: [],       // string[]
       },
+
+      // Page-level analysis (orientation, OCR, redactions), filled in the
+      // background by analyseDocument() once PDF.js has the document.
+      analysis: null,
+      analysisGeneration: 0,   // bumped per document so a stale pass stops
 
       // Annotation
       strokes: new Map(),      // Map<pageNum, Stroke[]>
@@ -2135,10 +2167,97 @@
         width: round2(width),
         height: round2(height),
         pageCount: typeof info.pageCount === 'number' ? info.pageCount : null,
-        // Fall back to the producer when the creating application is blank.
-        creator: str(info.creator) ?? str(info.producer),
+        // Creator and producer have rows of their own, so a blank creator is
+        // left blank rather than borrowing the producer.
+        creator: str(info.creator),
+        producer: str(info.producer),
+        author: str(info.author),
+        creationDate: formatPdfDate(str(info.creationDate)),
+        modDate: formatPdfDate(str(info.modificationDate)),
+        pdfVersion: str(info.version),
         pdfXLevel,
       };
+    }
+
+    /**
+     * Turn a PDF date string into something readable.
+     *
+     * PDF dates look like `D:20240301140215+01'00'` (every part after the year
+     * optional). pdfcpu already reformats them, so anything that is not in
+     * that form is passed through unchanged.
+     *
+     * @param {string|null} s
+     * @returns {string|null}  e.g. "2024-03-01 14:02 +01:00"
+     */
+    function formatPdfDate(s) {
+      if (!s) return null;
+      const m = /^(?:D:)?(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?\s*([Zz+-])?\s*(\d{2})?'?\s*(\d{2})?'?/.exec(s.trim());
+      if (!m || !/^D:|^\d{14}/.test(s.trim())) return s.trim();
+      const [, y, mo = '01', d = '01', h, mi, , tz, tzh, tzm] = m;
+      let out = `${y}-${mo}-${d}`;
+      if (h !== undefined) out += ` ${h}:${mi ?? '00'}`;
+      if (tz === 'Z' || tz === 'z') out += ' UTC';
+      else if (tz && tzh !== undefined) out += ` ${tz}${tzh}:${tzm ?? '00'}`;
+      return out;
+    }
+
+    /**
+     * Human-readable byte count: "842 KB", "12.4 MB". Binary multiples, as
+     * file managers on every platform but macOS show them.
+     * @param {number|null} n
+     * @returns {string}
+     */
+    function formatFileSize(n) {
+      if (n == null) return 'N/A';
+      const units = ['bytes', 'KB', 'MB', 'GB'];
+      let v = n;
+      let u = 0;
+      while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+      const shown = u === 0 ? String(v) : (v < 10 ? v.toFixed(1) : String(Math.round(v)));
+      return `${shown} ${units[u]}${u > 0 ? ` (${n.toLocaleString('en-US')} bytes)` : ''}`;
+    }
+
+    /**
+     * Count the images stored in the file: every stream whose dictionary says
+     * /Subtype /Image, minus those that only serve as another image's /SMask
+     * or /Mask (the alpha channel of a PNG is its own image object, but it is
+     * not a picture anyone placed).
+     *
+     * This reads the raw bytes, which works because a stream can never be
+     * packed inside a compressed object stream: every image dictionary sits
+     * in the file as plain text. Inline images (BI … EI in a content stream)
+     * are not objects and are not counted.
+     *
+     * @param {Uint8Array} bytes
+     * @returns {number}
+     */
+    function countEmbeddedImages(bytes) {
+      const images = new Set();
+      const masks = new Set();
+      let at = 0;
+      while ((at = indexOfAscii(bytes, '/Image', at)) !== -1) {
+        // Must be /Subtype /Image exactly, not /ImageB, /ImageMask…
+        const next = bytes[at + 6];
+        const isName = next !== undefined &&
+          ((next >= 0x30 && next <= 0x39) || (next >= 0x41 && next <= 0x5A) || (next >= 0x61 && next <= 0x7A));
+        const before = latin1At(bytes, at - 16, 16);
+        if (!isName && /\/Subtype\s*$/.test(before)) {
+          // The object this dictionary belongs to: the nearest "N G obj"
+          // header before it.
+          const head = latin1At(bytes, at - 2048, 2048);
+          const objRe = /(\d+)\s+\d+\s+obj\b/g;
+          let m, last = null;
+          while ((m = objRe.exec(head)) !== null) last = m[1];
+          images.add(last ?? `@${at}`);
+        }
+        at += 6;
+      }
+      for (const marker of ['/SMask', '/Mask']) {
+        for (const n of findIndirectRefs(bytes, marker, 100000)) masks.add(String(n));
+      }
+      let count = 0;
+      for (const id of images) if (!masks.has(id)) count++;
+      return count;
     }
 
     // ── MetadataModule — extractMetadata ─────────────────────────
@@ -2298,6 +2417,8 @@
      * Fields extracted:
      *  - pageCount  : /Count integer from the Pages dictionary
      *  - creator    : /Creator string from the document info dictionary
+     *  - producer, author, creationDate, modDate : the rest of that dictionary
+     *  - pdfVersion : %PDF-x.y header, or a newer catalog /Version
      *  - width/height: first /MediaBox [0 0 W H] found in a page dictionary
      *  - pdfXLevel  : /GTS_PDFXVersion string or "PDF/X" marker
      *  - outputIntent: printing condition named by the /OutputIntent dictionary
@@ -2307,14 +2428,21 @@
      *
      * @param {Uint8Array} pdfBytes
      * @returns {{ width:number|null, height:number|null, pageCount:number|null,
-     *             creator:string|null, pdfXLevel:string|null,
-     *             outputIntent:string|null }}
+     *             creator:string|null, producer:string|null,
+     *             author:string|null, creationDate:string|null,
+     *             modDate:string|null, pdfVersion:string|null,
+     *             pdfXLevel:string|null, outputIntent:string|null }}
      */
     function parsePdfFallback(pdfBytes) {
       let width = null;
       let height = null;
       let pageCount = null;
       let creator = null;
+      let producer = null;
+      let author = null;
+      let creationDate = null;
+      let modDate = null;
+      let pdfVersion = null;
       let pdfXLevel = null;
       let outputIntent = null;
 
@@ -2333,6 +2461,29 @@
         // ── creator ──────────────────────────────────────────────
         try {
           creator = parsePdfStringValue(raw, 'Creator');
+        } catch { /* ignore */ }
+
+        // ── PDF version: the header, raised by a catalog /Version ──
+        try {
+          const hm = /%PDF-(\d\.\d)/.exec(raw.substring(0, 1024));
+          if (hm) pdfVersion = hm[1];
+          const cm = /\/Version\s*\/(\d\.\d)/.exec(raw);
+          if (cm && (pdfVersion == null || parseFloat(cm[1]) > parseFloat(pdfVersion))) pdfVersion = cm[1];
+        } catch { /* ignore */ }
+
+        // ── Info dictionary: producer, author, dates ─────────────
+        // Writers that update a file in place append a new Info dictionary
+        // at the end, so the tail of the file is searched before the head.
+        try {
+          const tail = pdfBytes.length > raw.length
+            ? latin1At(pdfBytes, pdfBytes.length - 524288, 524288)
+            : '';
+          const info = (key) => (tail && parsePdfStringValue(tail, key)) || parsePdfStringValue(raw, key);
+          if (creator == null && tail) creator = parsePdfStringValue(tail, 'Creator');
+          producer = info('Producer');
+          author = info('Author');
+          creationDate = formatPdfDate(info('CreationDate'));
+          modDate = formatPdfDate(info('ModDate'));
         } catch { /* ignore */ }
 
         // ── dimensions from first /MediaBox ──────────────────────
@@ -2396,7 +2547,8 @@
         console.warn('parsePdfFallback error:', err);
       }
 
-      return { width, height, pageCount, creator, pdfXLevel, outputIntent };
+      return { width, height, pageCount, creator, producer, author, creationDate,
+               modDate, pdfVersion, pdfXLevel, outputIntent };
     }
 
     // ── MetadataModule — embedded ICC profiles ────────────────────
@@ -2703,6 +2855,13 @@
      *   height: number|null,
      *   pageCount: number|null,
      *   creator: string|null,
+     *   producer: string|null,
+     *   author: string|null,
+     *   creationDate: string|null,
+     *   modDate: string|null,
+     *   pdfVersion: string|null,
+     *   fileSize: number,
+     *   imageCount: number|null,
      *   pdfXLevel: string|null,
      *   outputIntent: string|null,
      *   iccProfiles: string[],
@@ -2762,11 +2921,26 @@
         height:       take('height',    w?.height,    fallback.height),
         pageCount:    take('pageCount', w?.pageCount, fallback.pageCount),
         creator:      take('creator',   w?.creator,   fallback.creator),
+        producer:     take('producer',  w?.producer,  fallback.producer),
+        author:       take('author',    w?.author,    fallback.author),
+        creationDate: take('creationDate', w?.creationDate, fallback.creationDate),
+        modDate:      take('modDate',   w?.modDate,   fallback.modDate),
+        pdfVersion:   take('pdfVersion', w?.pdfVersion, fallback.pdfVersion),
         pdfXLevel:    take('pdfXLevel', w?.pdfXLevel, fallback.pdfXLevel),
         // `pdfcpu info` reports neither of these — always direct parsing.
         outputIntent: take('outputIntent', null, fallback.outputIntent),
         iccProfiles,  // always an array (may be empty)
+        fileSize:     pdfBytes.length,
+        imageCount:   null,
       };
+      provenance.fileSize = 'file';
+      try {
+        meta.imageCount = countEmbeddedImages(pdfBytes);
+        provenance.imageCount = 'direct parsing (image XObjects)';
+      } catch (err) {
+        console.warn('countEmbeddedImages error:', err);
+        provenance.imageCount = 'not found';
+      }
       provenance.iccProfiles = iccProfiles.length > 0
         ? 'direct parsing (ICC stream)'
         : 'not found';
@@ -2776,12 +2950,14 @@
       // report both. Output intent and ICC profile names are never reported by
       // `pdfcpu info`, so they only count against pdfcpu when direct parsing
       // actually found something for them.
+      // The file size and image count are not "metadata" either reader can
+      // disagree on, so they do not count against pdfcpu.
       if (metaSource === 'pdfcpu') {
         const fromPdfcpu = (field) => provenance[field] === 'pdfcpu WASM';
         const wasmCoveredEverything =
-          fromPdfcpu('width') && fromPdfcpu('height') &&
-          fromPdfcpu('pageCount') && fromPdfcpu('creator') &&
-          (meta.pdfXLevel == null || fromPdfcpu('pdfXLevel')) &&
+          fromPdfcpu('width') && fromPdfcpu('height') && fromPdfcpu('pageCount') &&
+          ['creator', 'producer', 'author', 'creationDate', 'modDate', 'pdfVersion', 'pdfXLevel']
+            .every((f) => meta[f] == null || fromPdfcpu(f)) &&
           meta.outputIntent == null &&
           meta.iccProfiles.length === 0;
         if (!wasmCoveredEverything) {
@@ -3000,10 +3176,11 @@
     function updateSaveButton() {
       const btn = document.getElementById('btn-save');
       const inked = hasAnnotations();
-      btn.disabled = AppState.pdfBytes == null || !(inked || AppState.builtFromImages);
-      btn.textContent = (AppState.builtFromImages && !inked)
-        ? 'Save'
-        : 'Save with annotations';
+      // A hero copy is worth saving without ink too: it is a fresh rewrite,
+      // signed by PDFhero and optionally cleaned of metadata.
+      btn.disabled = AppState.pdfBytes == null;
+      btn.textContent = inked ? 'Save with annotations' : 'Save hero copy';
+      document.getElementById('clean-metadata-input').disabled = AppState.pdfBytes == null;
     }
 
     // ── About dialog ─────────────────────────────────────────────
@@ -3116,6 +3293,472 @@
       }
     }
 
+    // ── PageAnalysis — orientation, OCR, redactions ──────────────
+    //
+    // Some of what the panel reports is not written down anywhere in the
+    // file: whether pages are portrait or landscape (that depends on /Rotate
+    // as much as on the MediaBox), whether a scan carries an OCR text layer,
+    // and whether parts of pages have been blacked out. These come from
+    // looking at the pages themselves with PDF.js, after the document has
+    // loaded, in the background — presenting never waits for them.
+
+    /**
+     * Pages examined for OCR and redactions. Every page is rendered once for
+     * the redaction check, so a 2,000-page scan would otherwise keep the
+     * worker busy for minutes; the panel says when the cap was hit.
+     * Orientation is cheap and always covers every page.
+     */
+    const ANALYSIS_PAGE_CAP = 300;
+
+    /** Longest side, in pixels, of the bitmap a page is checked on. */
+    const ANALYSIS_RENDER_MAX_PX = 1200;
+
+    /** Below this luminance (0–255) a pixel counts as part of a black box. */
+    const MASK_DARK_LUMA = 64;
+
+    /** Recognised page proportions, long side over short side. */
+    const ASPECT_NAMES = [
+      [16 / 9, '16:9'], [16 / 10, '16:10'], [4 / 3, '4:3'], [3 / 2, '3:2'],
+      [Math.SQRT2, 'ISO A (1:√2)'], [11 / 8.5, 'US Letter'], [14 / 8.5, 'US Legal'],
+      [1, '1:1'],
+    ];
+
+    /**
+     * Name a page's proportions: "16:9", "ISO A (1:√2)", or "1.85:1".
+     * @param {number} w
+     * @param {number} h
+     * @returns {string}
+     */
+    function aspectName(w, h) {
+      const r = Math.max(w, h) / Math.min(w, h);
+      for (const [v, name] of ASPECT_NAMES) if (Math.abs(r - v) / v < 0.01) return name;
+      return `${r.toFixed(2)}:1`;
+    }
+
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    /**
+     * Pages listed by number when there are few of them, counted otherwise.
+     * @param {number[]} pages
+     * @returns {string}
+     */
+    function pageList(pages) {
+      return pages.length <= 5 ? `p. ${pages.join(', ')}` : plural(pages.length, 'page');
+    }
+
+    /**
+     * Count portrait, landscape and square pages as they are displayed, i.e.
+     * with /Rotate applied, plus the proportions of each.
+     * @param {PDFDocumentProxy} doc
+     * @param {() => boolean} isStale
+     * @returns {Promise<{portrait:number, landscape:number, square:number,
+     *                    aspects: Map<string, number>}|null>}  null if stale
+     */
+    async function analyseOrientation(doc, isStale) {
+      const o = { portrait: 0, landscape: 0, square: 0, aspects: new Map() };
+      for (let n = 1; n <= doc.numPages; n++) {
+        if (isStale()) return null;
+        const page = await doc.getPage(n);
+        const { width, height } = page.getViewport({ scale: 1 });
+        if (Math.abs(width - height) / Math.max(width, height) < 0.01) o.square++;
+        else if (width > height) o.landscape++;
+        else o.portrait++;
+        const a = aspectName(width, height);
+        o.aspects.set(a, (o.aspects.get(a) ?? 0) + 1);
+      }
+      return o;
+    }
+
+    /**
+     * "All landscape (24 pages) · 16:9", or "18 portrait : 6 landscape ·
+     * US Letter (18 of 24)" when the document mixes them.
+     * @param {{portrait:number, landscape:number, square:number,
+     *          aspects: Map<string, number>}} o
+     * @param {number} total
+     * @returns {string}
+     */
+    function describeOrientation(o, total) {
+      const kinds = [['portrait', o.portrait], ['landscape', o.landscape], ['square', o.square]]
+        .filter(([, n]) => n > 0);
+      let text = kinds.length === 1
+        ? `All ${kinds[0][0]} (${plural(kinds[0][1], 'page')})`
+        : kinds.map(([k, n]) => `${n} ${k}`).join(' : ');
+      const [topAspect, topCount] = [...o.aspects].sort((a, b) => b[1] - a[1])[0] ?? [];
+      if (topAspect) {
+        text += ` · ${topAspect}`;
+        if (o.aspects.size > 1) text += ` (${topCount} of ${total})`;
+      }
+      return text;
+    }
+
+    /**
+     * Walk a page's operator list for what the OCR check needs: whether a
+     * picture covers the page (a scan), whether text is drawn invisibly
+     * (text render mode 3, the usual OCR layer), and whether any text is
+     * drawn before that picture, i.e. hidden underneath it — the other way
+     * OCR tools lay a text layer under a scan.
+     *
+     * Images are drawn as the unit square under the current transformation
+     * matrix, so following q/Q, cm and form XObject matrices is enough to
+     * know where each one lands.
+     *
+     * @param {{fnArray: number[], argsArray: any[]}} opList
+     * @param {number[]} view  The page's [x0, y0, x1, y1] in user space
+     * @returns {{scanned: boolean, invisibleText: boolean,
+     *            textUnderImage: boolean, imagesDrawn: number}}
+     */
+    function scanOperatorList(opList, view) {
+      const O = pdfjsLib.OPS;
+      const { transform, applyTransform } = pdfjsLib.Util;
+      const [vx0, vy0, vx1, vy1] = [
+        Math.min(view[0], view[2]), Math.min(view[1], view[3]),
+        Math.max(view[0], view[2]), Math.max(view[1], view[3]),
+      ];
+      const pageArea = (vx1 - vx0) * (vy1 - vy0);
+      const SHOW_TEXT = new Set([O.showText, O.showSpacedText, O.nextLineShowText,
+                                 O.nextLineSetSpacingShowText]);
+      const PAINT_IMAGE = new Set([O.paintImageXObject, O.paintInlineImageXObject,
+                                   O.paintImageMaskXObject]);
+
+      let ctm = [1, 0, 0, 1, 0, 0];
+      let textMode = 0;
+      const stack = [];
+      let firstText = -1;
+      let coveredAt = -1;
+      let covered = 0;
+      let invisibleText = false;
+      let imagesDrawn = 0;
+
+      const { fnArray, argsArray } = opList;
+      for (let i = 0; i < fnArray.length; i++) {
+        const fn = fnArray[i];
+        const args = argsArray[i];
+        if (fn === O.save) {
+          stack.push([ctm, textMode]);
+        } else if (fn === O.restore || fn === O.paintFormXObjectEnd) {
+          if (stack.length) [ctm, textMode] = stack.pop();
+        } else if (fn === O.transform) {
+          ctm = transform(ctm, args);
+        } else if (fn === O.paintFormXObjectBegin) {
+          stack.push([ctm, textMode]);
+          const m = args?.[0];
+          if (m && m.length === 6) ctm = transform(ctm, Array.from(m));
+        } else if (fn === O.setTextRenderingMode) {
+          textMode = args[0];
+        } else if (SHOW_TEXT.has(fn)) {
+          if (firstText === -1) firstText = i;
+          if (textMode === 3) invisibleText = true;
+        } else if (PAINT_IMAGE.has(fn)) {
+          imagesDrawn++;
+          const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map((p) => applyTransform(p, ctm));
+          const xs = pts.map((p) => p[0]);
+          const ys = pts.map((p) => p[1]);
+          const w = Math.min(vx1, Math.max(...xs)) - Math.max(vx0, Math.min(...xs));
+          const h = Math.min(vy1, Math.max(...ys)) - Math.max(vy0, Math.min(...ys));
+          // Scanners sometimes deliver a page as several strips, so coverage
+          // is summed rather than required of one image.
+          if (w > 0 && h > 0) covered += w * h;
+          if (coveredAt === -1 && covered >= 0.7 * pageArea) coveredAt = i;
+        }
+      }
+      return {
+        scanned: coveredAt !== -1,
+        invisibleText,
+        textUnderImage: firstText !== -1 && coveredAt !== -1 && firstText < coveredAt,
+        imagesDrawn,
+      };
+    }
+
+    /**
+     * Find blacked-out areas on a rendered page and decide what kind each is.
+     *
+     * The page is rendered (annotations included, so black highlight or
+     * square annotations count too) and searched for solid, rectangular
+     * regions of near-black pixels. Each one is then compared with the page's
+     * text layer:
+     *
+     *  - text underneath that the box hides completely → an *overlay*: the
+     *    box was drawn on top of live text, which can still be selected,
+     *    copied or extracted. This is the redaction that is not one.
+     *  - text on the box that stays visible (white on black) → a design
+     *    element such as a dark header cell, not a redaction; ignored.
+     *  - no text at all → the text is really gone: *burned* into the picture
+     *    on a scanned page, an *opaque* box on a born-digital one (counted
+     *    only when it sits in a line of text, so shapes on slides are not).
+     *
+     * Regions touching the page edge are ignored (scan borders, bleeds,
+     * dark bands), as are ones too thin or small to hide a word.
+     *
+     * @param {PDFPageProxy} page
+     * @param {boolean} scanned
+     * @param {{str: string, transform: number[], width: number}[]} items
+     * @returns {Promise<{overlay: number, burned: number, opaque: number}>}
+     *          Number of boxes of each kind on the page
+     */
+    async function findMaskBoxes(page, scanned, items) {
+      const base = page.getViewport({ scale: 1 });
+      const scale = Math.min(2, ANALYSIS_RENDER_MAX_PX / Math.max(base.width, base.height));
+      const viewport = page.getViewport({ scale });
+      const W = Math.ceil(viewport.width);
+      const H = Math.ceil(viewport.height);
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+      await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+      const rgba = ctx.getImageData(0, 0, W, H).data;
+      canvas.width = canvas.height = 0;   // give the bitmap back now
+
+      const dark = new Uint8Array(W * H);
+      for (let i = 0, p = 0; i < dark.length; i++, p += 4) {
+        dark[i] = (0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2]) < MASK_DARK_LUMA ? 1 : 0;
+      }
+
+      // Connected components of dark pixels (4-connected), two-pass with
+      // union–find.
+      const labels = new Int32Array(W * H);
+      const parent = [0];
+      const find = (x) => {
+        while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+      };
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const i = y * W + x;
+          if (!dark[i]) continue;
+          const up = y > 0 ? labels[i - W] : 0;
+          const left = x > 0 ? labels[i - 1] : 0;
+          if (!up && !left) {
+            labels[i] = parent.length;
+            parent.push(parent.length);
+          } else if (up && left) {
+            const a = find(up);
+            const b = find(left);
+            labels[i] = Math.min(a, b);
+            if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+          } else {
+            labels[i] = up || left;
+          }
+        }
+      }
+      const n = parent.length;
+      const minX = new Int32Array(n).fill(W);
+      const minY = new Int32Array(n).fill(H);
+      const maxX = new Int32Array(n).fill(-1);
+      const maxY = new Int32Array(n).fill(-1);
+      const count = new Int32Array(n);
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const l = labels[y * W + x];
+          if (!l) continue;
+          const r = find(l);
+          count[r]++;
+          if (x < minX[r]) minX[r] = x;
+          if (x > maxX[r]) maxX[r] = x;
+          if (y < minY[r]) minY[r] = y;
+          if (y > maxY[r]) maxY[r] = y;
+        }
+      }
+
+      // Text items as pixel rectangles. An item spans its advance width along
+      // the baseline and roughly −0.2…0.8 of the font size across it.
+      const { transform, applyTransform } = pdfjsLib.Util;
+      const textRects = [];
+      for (const item of items) {
+        const tx = transform(viewport.transform, item.transform);
+        const fs = Math.hypot(item.transform[0], item.transform[1]);
+        if (!fs) continue;
+        const u = item.width / fs;
+        const pts = [[0, -0.2], [u, -0.2], [0, 0.8], [u, 0.8]].map((p) => applyTransform(p, tx));
+        const xs = pts.map((p) => p[0]);
+        const ys = pts.map((p) => p[1]);
+        textRects.push({
+          x0: Math.min(...xs), x1: Math.max(...xs),
+          y0: Math.min(...ys), y1: Math.max(...ys),
+          chars: Math.max(1, item.str.length),
+          // Garbage an OCR engine read off a black box ("■", "|") is not text
+          // that the box is hiding.
+          meaningful: /[\p{L}\p{N}]{2,}/u.test(item.str),
+        });
+      }
+
+      const darkFraction = (x0, y0, x1, y1) => {
+        x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0));
+        x1 = Math.min(W - 1, Math.ceil(x1)); y1 = Math.min(H - 1, Math.ceil(y1));
+        let d = 0, all = 0;
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) { d += dark[y * W + x]; all++; }
+        }
+        return all ? d / all : 0;
+      };
+
+      // A redaction box sits inside running text: some line shares its row
+      // and runs up to it. A black shape with no text beside it (a logo
+      // square, a decorative block on a slide) is just a shape.
+      const besideText = (x0, y0, x1, y1) => textRects.some((t) => {
+        const th = t.y1 - t.y0;
+        const rowOverlap = Math.min(t.y1, y1) - Math.max(t.y0, y0);
+        if (rowOverlap < 0.5 * th) return false;
+        return Math.max(t.x0 - x1, x0 - t.x1, 0) <= 3 * th;
+      });
+
+      const result = { overlay: 0, burned: 0, opaque: 0 };
+      for (let r = 1; r < n; r++) {
+        if (!count[r] || find(r) !== r) continue;
+        const bw = maxX[r] - minX[r] + 1;
+        const bh = maxY[r] - minY[r] + 1;
+        if (bw / scale < 10 || bh / scale < 5) continue;                 // too small to hide a word
+        if (count[r] / (bw * bh) < 0.93) continue;                       // not a solid rectangle
+        if (minX[r] <= 1 || minY[r] <= 1 || maxX[r] >= W - 2 || maxY[r] >= H - 2) continue;
+
+        let hidden = 0;
+        let visible = false;
+        for (const t of textRects) {
+          const ix0 = Math.max(t.x0, minX[r]), ix1 = Math.min(t.x1, maxX[r] + 1);
+          const iy0 = Math.max(t.y0, minY[r]), iy1 = Math.min(t.y1, maxY[r] + 1);
+          if (ix1 <= ix0 || iy1 <= iy0) continue;
+          const tw = t.x1 - t.x0, th = t.y1 - t.y0;
+          const share = ((ix1 - ix0) * (iy1 - iy0)) / (tw * th);
+          // On a scan the OCR line may merely brush the box; in a born-digital
+          // file one hidden word inside a long line still counts.
+          const covers = scanned
+            ? share >= 0.5
+            : share >= 0.5 || ((iy1 - iy0) >= 0.5 * th && (ix1 - ix0) >= 2 * tw / t.chars);
+          if (!covers) continue;
+          if (darkFraction(ix0 + 1, iy0 + 1, ix1 - 1, iy1 - 1) >= 0.97) {
+            if (t.meaningful) hidden++;
+          } else {
+            visible = true;
+          }
+        }
+        if (visible) continue;
+        if (hidden > 0) result.overlay++;
+        else if (scanned) result.burned++;
+        else if (besideText(minX[r], minY[r], maxX[r] + 1, maxY[r] + 1)) result.opaque++;
+      }
+      return result;
+    }
+
+    /** FOIA exemption labels as printed beside US government redactions: (b)(6), (b)(7)(C)… */
+    const FOIA_EXEMPTION_RE = /\(b\)\s*\(\s*[1-9]\s*\)/;
+
+    /**
+     * Examine every page (up to ANALYSIS_PAGE_CAP) for orientation, an OCR
+     * text layer and redactions, and fill the corresponding panel rows as the
+     * results come in. Stops as soon as another document is opened, and
+     * holds off while presenting so it never competes with the slide being
+     * shown for the PDF.js worker.
+     *
+     * @param {PDFDocumentProxy} doc
+     * @param {number} generation  AppState.analysisGeneration it belongs to
+     * @returns {Promise<void>}
+     */
+    async function analyseDocument(doc, generation) {
+      const isStale = () => AppState.analysisGeneration !== generation;
+      const setRow = (id, text, cls = '') => {
+        if (isStale()) return;
+        const el = document.getElementById(id);
+        el.textContent = text;
+        el.className = cls;
+      };
+
+      const total = doc.numPages;
+      const orientation = await analyseOrientation(doc, isStale);
+      if (!orientation) return;
+      setRow('meta-orientation', describeOrientation(orientation, total));
+
+      const limit = Math.min(total, ANALYSIS_PAGE_CAP);
+      const capNote = limit < total ? ` (first ${limit} of ${total} pages)` : '';
+      const a = {
+        orientation,
+        pagesAnalysed: 0,
+        scanned: 0, ocr: 0, textPages: 0,
+        overlay: [], burned: [], opaque: [], redactAnnots: [], foia: [],
+        perPage: [],
+      };
+      AppState.analysis = a;
+
+      for (let n = 1; n <= limit; n++) {
+        while (AppState.isPresenting && !isStale()) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        if (isStale()) return;
+        setRow('meta-ocr', `analysing… ${n}/${limit}`, 'meta-pending');
+        setRow('meta-redaction', `analysing… ${n}/${limit}`, 'meta-pending');
+        try {
+          const page = await doc.getPage(n);
+          const text = await page.getTextContent();
+          const items = text.items.filter((it) => typeof it.str === 'string' && it.str.trim() !== '');
+          const ops = scanOperatorList(await page.getOperatorList(), page.view);
+          const annots = await page.getAnnotations();
+          const boxes = await findMaskBoxes(page, ops.scanned, items);
+          page.cleanup();
+
+          const hasText = items.length > 0;
+          const ocr = hasText && (
+            (ops.scanned && (ops.invisibleText || ops.textUnderImage)) ||
+            (ops.invisibleText && ops.imagesDrawn > 0));
+          const redactAnnots = annots.filter((x) => x.subtype === 'Redact').length;
+          const foia = FOIA_EXEMPTION_RE.test(items.map((it) => it.str).join(' '));
+
+          a.pagesAnalysed++;
+          if (ops.scanned) a.scanned++;
+          if (ocr) a.ocr++;
+          if (hasText) a.textPages++;
+          if (boxes.overlay) a.overlay.push(n);
+          if (boxes.burned) a.burned.push(n);
+          if (boxes.opaque) a.opaque.push(n);
+          if (redactAnnots) a.redactAnnots.push(n);
+          if (foia) a.foia.push(n);
+          a.perPage.push({
+            page: n, scanned: ops.scanned, ocr, textItems: items.length,
+            invisibleText: ops.invisibleText, ...boxes, redactAnnots, foia,
+          });
+        } catch (err) {
+          console.warn(`Page ${n} analysis failed:`, err);
+        }
+      }
+      if (isStale()) return;
+
+      // ── OCR ─────────────────────────────────────────────────────
+      let ocrText;
+      if (a.ocr > 0) {
+        ocrText = a.ocr === a.pagesAnalysed
+          ? `Yes (all ${plural(a.ocr, 'page')})`
+          : `Yes (${a.ocr} of ${plural(a.scanned || a.pagesAnalysed, a.scanned ? 'scanned page' : 'page')})`;
+      } else if (a.scanned > 0) {
+        ocrText = `No — ${plural(a.scanned, 'scanned page')} without a text layer`;
+      } else if (a.textPages > 0) {
+        ocrText = 'No — born-digital text, nothing to OCR';
+      } else {
+        ocrText = 'No — no text on any page';
+      }
+      setRow('meta-ocr', ocrText + capNote);
+
+      // ── Redactions ──────────────────────────────────────────────
+      const parts = [];
+      let warn = false;
+      if (a.overlay.length) {
+        parts.push(`Black boxes over live text — still recoverable! (${pageList(a.overlay)})`);
+        warn = true;
+      }
+      if (a.redactAnnots.length) {
+        parts.push(`Redact annotations not applied (${pageList(a.redactAnnots)})`);
+        warn = true;
+      }
+      if (a.burned.length) parts.push(`Burned into scanned image (${pageList(a.burned)})`);
+      if (a.opaque.length) parts.push(`Opaque boxes, no text underneath (${pageList(a.opaque)})`);
+      if (a.foia.length) parts.push(`FOIA exemption codes (${pageList(a.foia)})`);
+      setRow('meta-redaction', (parts.length ? parts.join(' · ') : 'None detected') + capNote,
+             warn ? 'meta-warn' : '');
+
+      console.log('[PDFhero] page analysis:', {
+        orientation: describeOrientation(orientation, total),
+        ocr: ocrText, redactions: parts,
+      });
+      console.table(a.perPage);
+    }
+
     // ── File load pipeline ─────────────────────────────────────────
 
     /**
@@ -3132,6 +3775,9 @@
      * @returns {Promise<void>}
      */
     async function openDocument(pdfBytes, opts) {
+      // Any page analysis still running belongs to the previous document.
+      const generation = ++AppState.analysisGeneration;
+      AppState.analysis = null;
       try {
         AppState.pdfBytes = pdfBytes;
         AppState.originalFileName = opts.baseName;
@@ -3166,8 +3812,26 @@
           `${window.innerWidth} × ${window.innerHeight}`;
         document.getElementById('meta-page-count').textContent =
           meta.pageCount != null ? String(meta.pageCount) : 'N/A';
+        document.getElementById('meta-file-size').textContent =
+          formatFileSize(meta.fileSize);
+        document.getElementById('meta-pdf-version').textContent =
+          meta.pdfVersion ?? 'N/A';
         document.getElementById('meta-creator').textContent =
           meta.creator ?? 'N/A';
+        document.getElementById('meta-producer').textContent =
+          meta.producer ?? 'N/A';
+        document.getElementById('meta-created').textContent =
+          [meta.creationDate, meta.author && `by ${meta.author}`].filter(Boolean).join(' ') || 'N/A';
+        document.getElementById('meta-modified').textContent =
+          meta.modDate ?? 'N/A';
+        document.getElementById('meta-images').textContent =
+          meta.imageCount != null ? String(meta.imageCount) : 'N/A';
+        // Filled in by analyseDocument() once PDF.js has the pages.
+        for (const id of ['meta-orientation', 'meta-ocr', 'meta-redaction']) {
+          const el = document.getElementById(id);
+          el.textContent = 'analysing…';
+          el.className = 'meta-pending';
+        }
         document.getElementById('meta-pdfx').textContent =
           meta.pdfXLevel ?? 'N/A';
         document.getElementById('meta-output-intent').textContent =
@@ -3187,14 +3851,30 @@
         }
 
         // Load PDF with PDF.js
-        await loadPdf(AppState.pdfBytes);
+        const doc = await loadPdf(AppState.pdfBytes);
 
         // Ready to present
         document.getElementById('btn-present').disabled = false;
 
+        // Orientation, OCR and redactions need the pages themselves; work
+        // them out in the background.
+        analyseDocument(doc, generation).catch((err) => {
+          console.warn('Page analysis failed:', err);
+          if (AppState.analysisGeneration !== generation) return;
+          for (const id of ['meta-orientation', 'meta-ocr', 'meta-redaction']) {
+            const el = document.getElementById(id);
+            if (el.className === 'meta-pending') { el.textContent = 'N/A'; el.className = ''; }
+          }
+        });
+
       } catch (err) {
         showError(`Failed to load PDF: ${err.message ?? err}`);
         document.getElementById('btn-present').disabled = true;
+        for (const id of ['meta-orientation', 'meta-ocr', 'meta-redaction']) {
+          const el = document.getElementById(id);
+          el.textContent = 'N/A';
+          el.className = '';
+        }
       }
     }
 
@@ -3836,13 +4516,291 @@
       }
     }
 
+    // ── Hero copy: branding and metadata cleaning ─────────────────
+    //
+    // Every saved file is a fresh rewrite by pdf-lib, signed in its Info
+    // dictionary as made by PDFhero. With "Clean metadata" ticked it is also
+    // stripped of what documents carry about their past: who wrote them, when,
+    // with which tools, private application data, the camera and GPS details
+    // inside embedded photos, and old revisions of objects left behind by
+    // incremental saves.
+
+    /** The signature PDFhero writes into Creator and Producer. */
+    const heroBrand = () => `PDFhero by NoSocial.Net${appVersion ? ` v${appVersion}` : ''}`;
+
+    /**
+     * A random UUID. crypto.randomUUID() exists only in secure contexts, and
+     * PDFhero is also opened over plain http on a local network.
+     * @returns {string}
+     */
+    function uuid4() {
+      if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+      const b = crypto.getRandomValues(new Uint8Array(16));
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+    }
+
+    /** Info keys that state a standard the file conforms to — kept when cleaning. */
+    const INFO_KEYS_KEPT = new Set(['GTS_PDFXVersion', 'GTS_PDFXConformance', 'Trapped']);
+
+    /** Dictionary keys holding metadata or private application data. */
+    const PRIVATE_KEYS = ['Metadata', 'PieceInfo', 'LastModified'];
+
+    const xmlEscape = (s) => String(s).replace(/[<>&"']/g, (c) =>
+      ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+
+    /**
+     * Remove the metadata segments from a baseline/progressive JPEG: APP1
+     * (EXIF — camera, timestamps, GPS — and XMP), APP12 and APP13 (IPTC,
+     * Photoshop), and comments. APP14 stays: it says whether a CMYK JPEG is
+     * inverted, so dropping it would change the colours. APP2 (ICC) stays
+     * too, for the same reason.
+     *
+     * @param {Uint8Array} jpg
+     * @returns {Uint8Array|null}  The stripped JPEG, or null if it is not
+     *          one this can walk safely (then it is left untouched)
+     */
+    function stripJpegMetadata(jpg) {
+      if (jpg.length < 4 || jpg[0] !== 0xFF || jpg[1] !== 0xD8) return null;
+      const keep = [jpg.subarray(0, 2)];
+      let at = 2;
+      let removed = false;
+      while (at + 4 <= jpg.length) {
+        if (jpg[at] !== 0xFF) return null;
+        const marker = jpg[at + 1];
+        if (marker === 0xFF) { at++; continue; }          // fill byte
+        if (marker === 0xDA) {                             // start of scan: the rest is image data
+          keep.push(jpg.subarray(at));
+          break;
+        }
+        const len = (jpg[at + 2] << 8) | jpg[at + 3];
+        if (len < 2 || at + 2 + len > jpg.length) return null;
+        const drop = marker === 0xE1 || marker === 0xEC || marker === 0xED || marker === 0xFE;
+        if (drop) removed = true;
+        else keep.push(jpg.subarray(at, at + 2 + len));
+        at += 2 + len;
+      }
+      if (!removed) return null;
+      const out = new Uint8Array(keep.reduce((n, part) => n + part.length, 0));
+      let o = 0;
+      for (const part of keep) { out.set(part, o); o += part.length; }
+      return out;
+    }
+
+    /**
+     * Strip a document of identifying metadata and give it a fresh, branded
+     * Info dictionary and XMP packet.
+     *
+     *  - Info: everything goes except the PDF/X keys and /Trapped; Title
+     *    becomes the file name (PDF/X and PDF/A require one), Creator and
+     *    Producer the PDFhero signature, both dates now.
+     *  - XMP: every /Metadata stream (document, page, image level) and every
+     *    /PieceInfo (Illustrator, Photoshop and InDesign keep private copies
+     *    of their own data there) is removed; the catalog gets a new packet
+     *    that agrees with Info and still declares PDF/X or PDF/A conformance
+     *    when the original did, so a print-ready file stays one.
+     *  - Embedded JPEGs lose their EXIF/XMP/IPTC segments.
+     *  - Objects nothing refers to any more — old revisions from incremental
+     *    saves, the stripped metadata itself — are dropped from the output.
+     *
+     * @param {PDFDocument} doc   pdf-lib document, loaded with updateMetadata false
+     * @param {{title: string, pdfx: string|null}} opts
+     * @returns {Promise<{jpegsStripped: number, objectsDropped: number}>}
+     */
+    async function cleanMetadata(doc, opts) {
+      const { PDFName, PDFDict, PDFArray, PDFRef, PDFStream, PDFRawStream,
+              decodePDFRawStream } = PDFLib;
+      const context = doc.context;
+
+      // Conformance the old XMP declared, read before it is thrown away.
+      let pdfx = opts.pdfx;
+      let pdfaPart = null;
+      let pdfaConformance = null;
+      try {
+        const xmp = doc.catalog.lookup(PDFName.of('Metadata'));
+        if (xmp instanceof PDFRawStream) {
+          const xml = new TextDecoder().decode(decodePDFRawStream(xmp).decode());
+          const tag = (name) => {
+            const m = new RegExp(`${name}(?:>([^<]+)<|\\s*=\\s*"([^"]+)")`).exec(xml);
+            return m ? (m[1] ?? m[2]).trim() : null;
+          };
+          pdfx = tag('pdfxid:GTS_PDFXVersion') ?? pdfx;
+          pdfaPart = tag('pdfaid:part');
+          pdfaConformance = tag('pdfaid:conformance');
+        }
+      } catch (err) {
+        console.warn('Reading the old XMP failed:', err);
+      }
+
+      // ── Info dictionary ───────────────────────────────────────────
+      const info = doc.getInfoDict();
+      for (const key of info.keys()) {
+        if (!INFO_KEYS_KEPT.has(key.decodeText())) info.delete(key);
+      }
+      const now = new Date();
+      const brand = heroBrand();
+      doc.setTitle(opts.title);
+      doc.setCreator(brand);
+      doc.setProducer(brand);
+      doc.setCreationDate(now);
+      doc.setModificationDate(now);
+
+      // ── Walk everything reachable; strip private keys, EXIF ──────
+      const trailer = context.trailerInfo;
+      const live = new Set();
+      const work = [trailer.Root, trailer.Info, trailer.Encrypt].filter(Boolean);
+      let jpegsStripped = 0;
+      while (work.length) {
+        let obj = work.pop();
+        let ref = null;
+        if (obj instanceof PDFRef) {
+          if (live.has(obj.tag)) continue;
+          live.add(obj.tag);
+          ref = obj;
+          obj = context.lookup(obj);
+        }
+        if (obj instanceof PDFStream) {
+          const dict = obj.dict;
+          const filter = dict.get(PDFName.of('Filter'));
+          const isDct = filter === PDFName.of('DCTDecode') ||
+            (filter instanceof PDFArray && filter.size() === 1 &&
+             filter.get(0) === PDFName.of('DCTDecode'));
+          if (ref && isDct && obj instanceof PDFRawStream) {
+            const stripped = stripJpegMetadata(obj.contents);
+            if (stripped) {
+              context.assign(ref, PDFRawStream.of(dict, stripped));
+              jpegsStripped++;
+            }
+          }
+          obj = dict;
+        }
+        if (obj instanceof PDFDict) {
+          for (const key of PRIVATE_KEYS) obj.delete(PDFName.of(key));
+          for (const value of obj.values()) work.push(value);
+        } else if (obj instanceof PDFArray) {
+          for (let i = 0; i < obj.size(); i++) work.push(obj.get(i));
+        }
+      }
+
+      // ── Drop what is no longer referenced ────────────────────────
+      let objectsDropped = 0;
+      for (const [ref] of context.enumerateIndirectObjects()) {
+        if (!live.has(ref.tag)) { context.delete(ref); objectsDropped++; }
+      }
+
+      // ── Fresh XMP, in step with Info ─────────────────────────────
+      const iso = now.toISOString();
+      const ns = [
+        'xmlns:xmp="http://ns.adobe.com/xap/1.0/"',
+        'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"',
+        'xmlns:dc="http://purl.org/dc/elements/1.1/"',
+        'xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"',
+      ];
+      const props = [
+        `<xmp:CreatorTool>${xmlEscape(brand)}</xmp:CreatorTool>`,
+        `<xmp:CreateDate>${iso}</xmp:CreateDate>`,
+        `<xmp:ModifyDate>${iso}</xmp:ModifyDate>`,
+        `<xmp:MetadataDate>${iso}</xmp:MetadataDate>`,
+        `<pdf:Producer>${xmlEscape(brand)}</pdf:Producer>`,
+        '<dc:format>application/pdf</dc:format>',
+        `<dc:title><rdf:Alt><rdf:li xml:lang="x-default">${xmlEscape(opts.title)}</rdf:li></rdf:Alt></dc:title>`,
+        `<xmpMM:DocumentID>uuid:${uuid4()}</xmpMM:DocumentID>`,
+        `<xmpMM:InstanceID>uuid:${uuid4()}</xmpMM:InstanceID>`,
+        '<xmpMM:VersionID>1</xmpMM:VersionID>',
+        '<xmpMM:RenditionClass>default</xmpMM:RenditionClass>',
+      ];
+      const trapped = info.get(PDFName.of('Trapped'));
+      if (trapped instanceof PDFName) props.push(`<pdf:Trapped>${trapped.decodeText()}</pdf:Trapped>`);
+      if (pdfx) {
+        ns.push('xmlns:pdfxid="http://www.npes.org/pdfx/ns/id/"');
+        props.push(`<pdfxid:GTS_PDFXVersion>${xmlEscape(pdfx)}</pdfxid:GTS_PDFXVersion>`);
+      }
+      if (pdfaPart) {
+        ns.push('xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"');
+        props.push(`<pdfaid:part>${xmlEscape(pdfaPart)}</pdfaid:part>`);
+        if (pdfaConformance) props.push(`<pdfaid:conformance>${xmlEscape(pdfaConformance)}</pdfaid:conformance>`);
+      }
+      const packet =
+        '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n' +
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n' +
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n' +
+        `<rdf:Description rdf:about="" ${ns.join(' ')}>\n` +
+        props.join('\n') + '\n' +
+        '</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end="w"?>';
+      // Uncompressed, as XMP is meant to be, so tools that scan for it find it.
+      const xmpStream = context.stream(new TextEncoder().encode(packet),
+                                       { Type: 'Metadata', Subtype: 'XML' });
+      doc.catalog.set(PDFName.of('Metadata'), context.register(xmpStream));
+
+      return { jpegsStripped, objectsDropped };
+    }
+
     // ── SaveModule ────────────────────────────────────────────────
 
     /**
-     * Embed all strokes as vector paths into the PDF and trigger download.
+     * Decrypt a PDF with pdfcpu, so pdf-lib can rewrite it.
      *
-     * With no strokes it is a plain save, which is what the button does under
-     * its "Save" label for a document built from images.
+     * pdf-lib refuses encrypted input, and its `ignoreEncryption` option only
+     * skips the check: strings and streams stay encrypted while the new ink
+     * and metadata go in as plain text under an /Encrypt dictionary that
+     * still applies to them — a file readers show garbled or not at all.
+     *
+     * This handles the common case: documents that open without a password
+     * but carry an owner password restricting printing, copying or editing.
+     * A document that needs a password to open could not have been loaded in
+     * the first place.
+     *
+     * @param {Uint8Array} pdfBytes
+     * @returns {Promise<Uint8Array>}
+     * @throws {Error} When pdfcpu is unavailable or cannot decrypt the file
+     */
+    async function decryptPdf(pdfBytes) {
+      if (!pdfcpuReady) throw new Error('the PDF is encrypted and pdfcpu, which decrypts it, is not available');
+      const IN = '/in.pdf';
+      const OUT = '/out.pdf';
+      const { exitCode, stdout, stderr, readFile } = await runPdfcpu(
+        ['decrypt', '--conf', 'disable', '--offline', IN, OUT],
+        { [IN]: pdfBytes }
+      );
+      let out = null;
+      try { out = readFile(OUT); } catch { /* not written */ }
+      if (exitCode !== 0 || !out || out.length === 0) {
+        throw new Error(`the PDF is encrypted and could not be decrypted (${(stderr || stdout).trim() || `exit ${exitCode}`})`);
+      }
+      return new Uint8Array(out);
+    }
+
+    /**
+     * Load a document into pdf-lib, decrypting it first when it is encrypted.
+     * @param {Uint8Array} pdfBytes
+     * @returns {Promise<PDFDocument>}
+     */
+    async function loadForSaving(pdfBytes) {
+      const { PDFDocument, EncryptedPDFError } = PDFLib;
+      // updateMetadata off: what goes into Info is decided by the caller, not
+      // by pdf-lib's own defaults.
+      try {
+        return await PDFDocument.load(pdfBytes, { updateMetadata: false });
+      } catch (err) {
+        const encrypted = (EncryptedPDFError && err instanceof EncryptedPDFError) ||
+          /is encrypted/i.test(err?.message ?? '');
+        if (!encrypted) throw err;
+      }
+      const decrypted = await decryptPdf(pdfBytes);
+      console.log('[PDFhero] encrypted PDF decrypted for saving; the saved copy is not encrypted');
+      return PDFDocument.load(decrypted, { updateMetadata: false });
+    }
+
+    /**
+     * Save a hero copy: the document rewritten by PDFhero, with any strokes
+     * embedded as vector paths, signed as made by PDFhero in Creator and
+     * Producer, and — with "Clean metadata" ticked — stripped of identifying
+     * metadata (see cleanMetadata()).
+     *
+     * With no strokes it is still a full rewrite, which is what the button
+     * does under its "Save hero copy" label.
      * @returns {Promise<void>}
      */
     async function saveWithAnnotations() {
@@ -3851,8 +4809,8 @@
         return;
       }
       try {
-        const { PDFDocument, rgb, LineCapStyle } = PDFLib;
-        const doc = await PDFDocument.load(AppState.pdfBytes);
+        const { rgb, LineCapStyle } = PDFLib;
+        const doc = await loadForSaving(AppState.pdfBytes);
         const pages = doc.getPages();
 
         for (const [pageNum, strokes] of AppState.strokes) {
@@ -3935,7 +4893,18 @@
           }
         }
 
-        doc.setCreator(`PDFhero by NoSocial.Net${appVersion ? ` v${appVersion}` : ''}`);
+        const clean = document.getElementById('clean-metadata-input').checked;
+        if (clean) {
+          const report = await cleanMetadata(doc, {
+            title: AppState.originalFileName ?? 'document',
+            pdfx: AppState.meta?.pdfXLevel ?? null,
+          });
+          console.log('[PDFhero] metadata cleaned:', report);
+        } else {
+          doc.setCreator(heroBrand());
+          doc.setProducer(heroBrand());
+          doc.setModificationDate(new Date());
+        }
         const bytes    = await doc.save();
         const blob     = new Blob([bytes], { type: 'application/pdf' });
         const url      = URL.createObjectURL(blob);
@@ -4015,6 +4984,15 @@
 
     document.getElementById('btn-present').addEventListener('click', enterPresenterView);
     document.getElementById('btn-save').addEventListener('click', saveWithAnnotations);
+
+    // "Clean metadata" is a habit, not a per-file choice: remember it.
+    {
+      const cleanInput = document.getElementById('clean-metadata-input');
+      try { cleanInput.checked = localStorage.getItem('pdfhero.cleanMetadata') === '1'; } catch { /* private mode */ }
+      cleanInput.addEventListener('change', () => {
+        try { localStorage.setItem('pdfhero.cleanMetadata', cleanInput.checked ? '1' : '0'); } catch { /* ignore */ }
+      });
+    }
     document.getElementById('btn-download-screenshots').addEventListener('click', downloadScreenshots);
 
     // Show the current viewport size immediately (other fields stay empty until a file loads)
