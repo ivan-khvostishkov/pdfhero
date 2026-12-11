@@ -55,13 +55,7 @@
       gap: 16px;
     }
 
-    /* Shortcut legend */
-    #shortcut-legend {
-      background: #16213e;
-      border: 1px solid #0f3460;
-      border-radius: 8px;
-      padding: 12px 16px;
-    }
+    /* Shortcut legend, shown in the Help dialog (which draws the box). */
 
     #shortcut-legend h2 {
       font-size: 0.8rem;
@@ -85,7 +79,8 @@
 
     .shortcut-key {
       display: inline-block;
-      min-width: 100px;
+      /* Wide enough for the longest key, "Tap right edge". */
+      min-width: 116px;
       font-family: monospace;
       font-size: 0.82rem;
       color: #e94560;
@@ -300,6 +295,19 @@
 
     #btn-about:hover { border-color: #e94560; color: #e0e0e0; }
 
+    /* Help sits beside About and looks like it; the header's 16px gap would
+       separate the pair as much as it separates them from the title. */
+    #btn-help {
+      background: transparent;
+      border: 1px solid #0f3460;
+      color: #aaa;
+      padding: 6px 14px;
+      font-size: 0.85rem;
+      margin-left: -8px;
+    }
+
+    #btn-help:hover { border-color: #e94560; color: #e0e0e0; }
+
     #btn-save, #btn-download-screenshots {
       background: #0f3460;
       color: #e0e0e0;
@@ -403,7 +411,7 @@
        stylesheet uses to centre a modal dialog, which is what pinned this one
        to the top-left corner. Restore it, then lift the box a little above the
        middle — a short dialog reads better slightly high than at dead centre. */
-    #about-dialog {
+    #about-dialog, #help-dialog {
       margin: auto;
       transform: translateY(-6vh);
       background: #16213e;
@@ -415,7 +423,10 @@
       width: 90vw;
     }
 
-    #about-dialog::backdrop {
+    /* Room for the longest gesture description on one line. */
+    #help-dialog { max-width: 620px; }
+
+    #about-dialog::backdrop, #help-dialog::backdrop {
       background: rgba(0, 0, 0, 0.65);
     }
 
@@ -455,12 +466,18 @@
 
     #btn-donate:hover { background: #ff5975; }
 
-    #btn-about-close {
+    #btn-about-close, .dialog-close {
       background: #0f3460;
       color: #e0e0e0;
     }
 
-    #btn-about-close:hover { background: #1a4a7a; }
+    #btn-about-close:hover, .dialog-close:hover { background: #1a4a7a; }
+
+    #help-dialog .dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 20px;
+    }
 
     /* ── Presenter section ────────────────────────────────────────── */
     #presenter {
@@ -541,6 +558,7 @@
     <div id="landing-header">
       <h1>PDFhero</h1>
       <button id="btn-about">About</button>
+      <button id="btn-help">Help</button>
     </div>
 
     <!-- Top action row: open a PDF, or build one out of images, and on the
@@ -600,26 +618,6 @@
       <button id="btn-download-screenshots" disabled>Download screenshots</button>
     </div>
 
-    <!-- Shortcut legend — moved after the metadata / present block -->
-    <div id="shortcut-legend">
-      <h2>Keyboard shortcuts (presenter view)</h2>
-      <div class="shortcut-row"><span class="shortcut-key">P</span><span>Present as a hero (enter presenter view)</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">→ / Page Down</span><span>Next page</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">← / Page Up</span><span>Previous page</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">Q</span><span>Exit presenter view</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">E</span><span>Erase all annotations</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">U / Z</span><span>Undo / redo last stroke</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">S</span><span>Capture screenshot (adds to the download stack)</span></div>
-
-      <!-- Touch devices have no keyboard: the black margin around the slide
-           carries the same actions as the keys above. -->
-      <h2>Touch gestures (presenter view)</h2>
-      <div class="shortcut-row"><span class="shortcut-key">Drag on page</span><span>Draw with your finger or a stylus</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">Tap left edge</span><span>Previous page (left fifth of the black area)</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">Tap right edge</span><span>Next page (right fifth of the black area)</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">Long press</span><span>Capture screenshot (anywhere on the black area)</span></div>
-      <div class="shortcut-row"><span class="shortcut-key">Double tap</span><span>Exit presenter view (anywhere on the black area, including the paging edges)</span></div>
-    </div>
 
   </section>
 
@@ -635,6 +633,32 @@
   </section>
 
   <!-- ── About dialog ───────────────────────────────────────────── -->
+  <!-- Help: what the keys and gestures do in presenter view. -->
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div id="shortcut-legend">
+        <h2 id="help-title">Keyboard shortcuts (presenter view)</h2>
+        <div class="shortcut-row"><span class="shortcut-key">P</span><span>Present as a hero (enter presenter view)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">→ / Page Down</span><span>Next page</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">← / Page Up</span><span>Previous page</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Q</span><span>Exit presenter view</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">E</span><span>Erase all annotations</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">U / Z</span><span>Undo / redo last stroke</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">S</span><span>Capture screenshot (adds to the download stack)</span></div>
+
+        <!-- Touch devices have no keyboard: the black margin around the slide
+             carries the same actions as the keys above. -->
+        <h2>Touch gestures (presenter view)</h2>
+        <div class="shortcut-row"><span class="shortcut-key">Drag on page</span><span>Draw with your finger or a stylus</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Tap left edge</span><span>Previous page (left fifth of the black area)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Tap right edge</span><span>Next page (right fifth of the black area)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Long press</span><span>Capture screenshot (anywhere on the black area)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Double tap</span><span>Exit presenter view (anywhere on the black area, including the paging edges)</span></div>
+    </div>
+    <div class="dialog-actions">
+      <button id="btn-help-close" class="dialog-close" autofocus>Close</button>
+    </div>
+  </dialog>
+
   <dialog id="about-dialog" aria-labelledby="about-title">
     <p id="about-title">
       PDFhero by NoSocial.Net and Ivan Khvostishkov, copyright 2026+.<br>
@@ -3216,6 +3240,14 @@
       btn.textContent = inked ? 'Save with annotations' : 'Save hero copy';
     }
 
+    // ── Help dialog ──────────────────────────────────────────────
+    document.getElementById('btn-help').addEventListener('click', () => {
+      document.getElementById('help-dialog').showModal();
+    });
+    document.getElementById('btn-help-close').addEventListener('click', () => {
+      document.getElementById('help-dialog').close();
+    });
+
     // ── About dialog ─────────────────────────────────────────────
     document.getElementById('btn-about').addEventListener('click', () => {
       document.getElementById('about-dialog').showModal();
@@ -4261,7 +4293,10 @@
       // When NOT presenting: P enters the presenter view (unless typing in a field).
       if (!AppState.isPresenting) {
         const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName);
-        if (!typing && (event.key === 'p' || event.key === 'P')) {
+        // Nor from under an open dialog: Help lists P, and reading about it
+        // should not set it off.
+        const dialogOpen = document.querySelector('dialog[open]') !== null;
+        if (!typing && !dialogOpen && (event.key === 'p' || event.key === 'P')) {
           event.preventDefault();
           enterPresenterView();
         }
