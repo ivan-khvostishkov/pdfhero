@@ -5,6 +5,18 @@ name: dist
 # .zip with index.html at the top level, which is exactly what Amplify's
 # "Deploy without Git provider" upload expects — no unpacking or
 # re-zipping needed.
+#
+# The deploy job does that upload for you, on request only: run this
+# workflow by hand (Actions → dist → Run workflow) with "Deploy to AWS
+# Amplify" ticked. It needs, under Settings → Secrets and variables →
+# Actions:
+#
+#   Secrets    AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+#              AWS_SESSION_TOKEN (only for temporary credentials)
+#   Variables  AWS_REGION, AMPLIFY_APP_ID, AMPLIFY_BRANCH_NAME
+#
+# The credentials need amplify:CreateDeployment, amplify:StartDeployment,
+# amplify:GetJob, amplify:GetApp and amplify:GetBranch on the app.
 
 on:
   push:
@@ -13,6 +25,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to AWS Amplify
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +38,8 @@ jobs:
   dist:
     name: Assemble Amplify bundle
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Check out repository
@@ -86,3 +105,113 @@ jobs:
           if-no-files-found: error
           compression-level: 9
           retention-days: 90
+
+  deploy:
+    name: Deploy to AWS Amplify
+    needs: dist
+    # Manual only: never on a push, a tag or a pull request.
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    runs-on: ubuntu-latest
+    # One deployment at a time; a second run waits rather than racing it.
+    concurrency:
+      group: amplify-deploy
+      cancel-in-progress: false
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEFAULT_REGION: ${{ vars.AWS_REGION }}
+      AMPLIFY_APP_ID: ${{ vars.AMPLIFY_APP_ID }}
+      AMPLIFY_BRANCH_NAME: ${{ vars.AMPLIFY_BRANCH_NAME }}
+      VERSION: ${{ needs.dist.outputs.version }}
+
+    steps:
+      - name: Check configuration
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_REGION AMPLIFY_APP_ID AMPLIFY_BRANCH_NAME; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Not set: ${missing[*]}. Add them under Settings → Secrets and variables → Actions (keys as secrets; region, app id and branch as variables)."
+            exit 1
+          fi
+
+      - name: Download bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: pdfhero-dist-v${{ needs.dist.outputs.version }}
+          path: dist
+
+      - name: Zip bundle
+        run: |
+          set -euo pipefail
+          # Zipped from inside dist/ so index.html is at the top level, as
+          # in the zip GitHub serves for manual download.
+          (cd dist && zip -r -X -9 "../pdfhero-dist-v$VERSION.zip" .)
+          unzip -l "pdfhero-dist-v$VERSION.zip"
+          unzip -l "pdfhero-dist-v$VERSION.zip" | grep -qE '[[:space:]]index\.html$' || {
+            echo "::error::index.html is not at the top level of the zip"
+            exit 1
+          }
+
+      - name: Deploy
+        run: |
+          set -euo pipefail
+          # Permanent keys come without a session token; an empty one must
+          # not reach the AWS CLI as if it were a token.
+          if [ -z "${AWS_SESSION_TOKEN:-}" ]; then unset AWS_SESSION_TOKEN; fi
+
+          # The same three steps as "Deploy without Git" in the Amplify
+          # console: open a deployment, upload the zip, start it.
+          read -r job_id upload_url < <(aws amplify create-deployment \
+            --app-id "$AMPLIFY_APP_ID" --branch-name "$AMPLIFY_BRANCH_NAME" \
+            --query '[jobId, zipUploadUrl]' --output text)
+          echo "::add-mask::$upload_url"
+          echo "Amplify job $job_id"
+
+          curl --fail-with-body --silent --show-error -X PUT \
+            -H 'Content-Type: application/zip' \
+            --upload-file "pdfhero-dist-v$VERSION.zip" "$upload_url"
+
+          aws amplify start-deployment \
+            --app-id "$AMPLIFY_APP_ID" --branch-name "$AMPLIFY_BRANCH_NAME" \
+            --job-id "$job_id" > /dev/null
+
+          # Wait for the outcome (up to 10 minutes).
+          status=PENDING
+          for _ in $(seq 1 60); do
+            status="$(aws amplify get-job \
+              --app-id "$AMPLIFY_APP_ID" --branch-name "$AMPLIFY_BRANCH_NAME" \
+              --job-id "$job_id" --query 'job.summary.status' --output text)"
+            echo "Status: $status"
+            case "$status" in
+              SUCCEED) break ;;
+              FAILED|CANCELLED) echo "::error::Amplify job $job_id ended $status"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          if [ "$status" != SUCCEED ]; then
+            echo "::error::Amplify job $job_id still $status after 10 minutes"
+            exit 1
+          fi
+
+          domain="$(aws amplify get-app --app-id "$AMPLIFY_APP_ID" --query 'app.defaultDomain' --output text)"
+          prefix="$(aws amplify get-branch --app-id "$AMPLIFY_APP_ID" --branch-name "$AMPLIFY_BRANCH_NAME" \
+            --query 'branch.displayName' --output text)"
+          echo "URL=https://$prefix.$domain" >> "$GITHUB_ENV"
+          echo "Deployed PDFhero v$VERSION to https://$prefix.$domain (Amplify job $job_id)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the live version
+        run: |
+          set -euo pipefail
+          # sw.js is served uncached (deploy/customHttp.yml), so it shows the
+          # release Amplify is serving now.
+          live="$(curl --fail --silent --show-error "$URL/sw.js" | sed -n "s/^const APP_VERSION = '\(.*\)';\$/\1/p")"
+          if [ "$live" = "$VERSION" ]; then
+            echo "$URL serves v$live"
+          else
+            echo "::warning::$URL serves v${live:-unknown}, expected v$VERSION (the CDN may still be catching up)"
+          fi

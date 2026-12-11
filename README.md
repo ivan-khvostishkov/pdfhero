@@ -204,6 +204,12 @@ is `index.html`, `manifest.json`, `sw.js`, `pdfcpu.wasm` and
 `deploy/customHttp.yml`; the `dist` GitHub Actions workflow assembles exactly
 that into a zip you can hand straight to a static host.
 
+To deploy that zip to AWS Amplify from GitHub, run the `dist` workflow by hand
+(Actions → dist → Run workflow) with **Deploy to AWS Amplify** ticked. It
+does what "Deploy without Git" does in the Amplify console, using the
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` secrets and
+the `AWS_REGION`, `AMPLIFY_APP_ID` and `AMPLIFY_BRANCH_NAME` variables.
+
 Built on [PDF.js](https://mozilla.github.io/pdf.js/) for rendering,
 [pdf-lib](https://pdf-lib.js.org/) for writing, and
 [pdfcpu](https://pdfcpu.io/) (WebAssembly) for metadata.
