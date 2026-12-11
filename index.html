@@ -501,7 +501,7 @@
       /* iOS Safari cannot go fullscreen, and there 100vh counts the space
          behind the browser toolbars — the slide is centred in a box taller
          than the screen and its bottom edge sits under the toolbar. dvh is
-         the visible height, matching the window.innerHeight that renderPage
+         the visible height, matching the window.innerHeight that renderPageBuffer
          sizes the page to. */
       height: 100dvh;
       background: #000;
@@ -3313,68 +3313,162 @@
       }
     }
 
+    // ── RenderModule — double-buffered pages ────────────────────
+    //
+    // Rendering a page takes long enough to see. Drawing it straight onto the
+    // visible canvas showed that: resizing a canvas clears it, and the slide
+    // went black until the new page was drawn — a blink on every page turn.
+    //
+    // So pages are rendered off-screen into back buffers, and the visible
+    // canvas is only touched once a buffer is complete, in one synchronous
+    // swap (resize + draw in the same task, so no frame ever shows it
+    // empty). After each turn the pages either side are rendered ahead into
+    // buffers of their own, so going back and forth is a swap, not a render.
+
     /**
-     * Render a single PDF page to the given canvas at optimal resolution.
-     * Uses canvas smoothing for high-quality anti-aliased downscaling.
-     * @param {Object} doc - PDF.js PDFDocumentProxy
-     * @param {number} pageNum - 1-based page number
-     * @param {HTMLCanvasElement} canvas - Target canvas element
+     * Rendered pages by page number. Each holds a promise, so a page turn that
+     * arrives while its page is still being pre-rendered waits for that render
+     * instead of starting a second one.
+     * @type {Map<number, {key: string, promise: Promise<HTMLCanvasElement>}>}
+     */
+    const pageBuffers = new Map();
+
+    /** Bumped per page shown; a slower render for an earlier turn is dropped. */
+    let showGeneration = 0;
+
+    /**
+     * What a buffer depends on: the document and the window size the page
+     * was fitted to. A buffer with another key is stale.
+     * @returns {string}
+     */
+    function bufferKey() {
+      return `${AppState.pdfJsDoc?.fingerprints?.[0] ?? ''}|${window.innerWidth}x${window.innerHeight}`;
+    }
+
+    /**
+     * Drop every buffer and blank the slide, when another document is opened:
+     * otherwise the old document's last page would show for a moment when
+     * presenting the new one.
+     */
+    function clearPageBuffers() {
+      pageBuffers.clear();
+      showGeneration++;
+      pdfCanvas.getContext('2d', { alpha: false })
+        .clearRect(0, 0, pdfCanvas.width, pdfCanvas.height);
+    }
+
+    /**
+     * Render a page into an off-screen canvas the size it is shown at.
+     *
+     * The page is rendered at 3× and scaled down through an <img>, whose
+     * downscaling is smoother than a canvas's — all of it off-screen.
+     *
+     * @param {PDFDocumentProxy} doc
+     * @param {number} pageNum  1-based
+     * @returns {Promise<HTMLCanvasElement>}
+     */
+    async function renderPageBuffer(doc, pageNum) {
+      const page = await doc.getPage(pageNum);
+      const baseViewport = page.getViewport({ scale: 1.0 });
+      const displayScale = Math.min(window.innerWidth / baseViewport.width,
+                                    window.innerHeight / baseViewport.height);
+      const viewport = page.getViewport({ scale: displayScale * 3.0 });
+
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = viewport.width;
+      tempCanvas.height = viewport.height;
+      await page.render({
+        canvasContext: tempCanvas.getContext('2d', { alpha: false }),
+        viewport,
+        intent: 'display',
+      }).promise;
+
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = tempCanvas.toDataURL('image/png');
+      });
+      tempCanvas.width = tempCanvas.height = 0;   // release the 3× bitmap
+
+      const buffer = document.createElement('canvas');
+      buffer.width = Math.round(baseViewport.width * displayScale);
+      buffer.height = Math.round(baseViewport.height * displayScale);
+      const ctx = buffer.getContext('2d', { alpha: false });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, buffer.width, buffer.height);
+      return buffer;
+    }
+
+    /**
+     * The buffer for a page: a finished or in-flight one if it is still
+     * current, otherwise a new render.
+     * @param {number} pageNum
+     * @returns {Promise<HTMLCanvasElement>}
+     */
+    function getPageBuffer(pageNum) {
+      const key = bufferKey();
+      const hit = pageBuffers.get(pageNum);
+      if (hit && hit.key === key) return hit.promise;
+      const promise = renderPageBuffer(AppState.pdfJsDoc, pageNum);
+      const entry = { key, promise };
+      pageBuffers.set(pageNum, entry);
+      promise.catch(() => { if (pageBuffers.get(pageNum) === entry) pageBuffers.delete(pageNum); });
+      return promise;
+    }
+
+    /**
+     * Show a page: wait for its back buffer, then swap it onto the visible
+     * canvas together with the page's ink, in one go. Afterwards, render the
+     * neighbouring pages ahead and forget the rest.
+     *
+     * @param {number} pageNum
      * @returns {Promise<void>}
      */
-    /**
-     * Render using img element (browsers have better image scaling than canvas)
-     */
-    async function renderPage(doc, pageNum, canvas) {
+    async function showPage(pageNum) {
+      const generation = ++showGeneration;
+      let buffer;
       try {
-        const page = await doc.getPage(pageNum);
-        const baseViewport = page.getViewport({ scale: 1.0 });
-
-        const scaleX = window.innerWidth / baseViewport.width;
-        const scaleY = window.innerHeight / baseViewport.height;
-        const displayScale = Math.min(scaleX, scaleY);
-
-        // Render at 3x-4x resolution
-        const renderScale = displayScale * 3.0;
-        const viewport = page.getViewport({ scale: renderScale });
-
-        // Render to high-res temp canvas
-        const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = viewport.width;
-        tempCanvas.height = viewport.height;
-        const tempCtx = tempCanvas.getContext('2d', { alpha: false });
-
-        await page.render({
-          canvasContext: tempCtx,
-          viewport: viewport,
-          intent: 'display',
-        }).promise;
-
-        // Convert to data URL and use img element for scaling
-        const dataUrl = tempCanvas.toDataURL('image/png');
-
-        // Set canvas to display size
-        const targetWidth = Math.round(baseViewport.width * displayScale);
-        const targetHeight = Math.round(baseViewport.height * displayScale);
-        canvas.width = targetWidth;
-        canvas.height = targetHeight;
-        canvas.style.width = `${targetWidth}px`;
-        canvas.style.height = `${targetHeight}px`;
-
-        // Load image and draw (img element has better scaling)
-        const img = new Image();
-        await new Promise((resolve, reject) => {
-          img.onload = resolve;
-          img.onerror = reject;
-          img.src = dataUrl;
-        });
-
-        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-
+        buffer = await getPageBuffer(pageNum);
       } catch (err) {
-        showError(`Page render error (page ${pageNum}): ${err.message ?? err}`);
+        if (generation === showGeneration) {
+          showError(`Page render error (page ${pageNum}): ${err.message ?? err}`);
+        }
+        return;
+      }
+      // A later page turn has overtaken this one: leave the screen to it.
+      if (generation !== showGeneration || !AppState.isPresenting) return;
+
+      // ── The swap: nothing below awaits, so no frame shows a cleared canvas.
+      pdfCanvas.width = buffer.width;
+      pdfCanvas.height = buffer.height;
+      pdfCanvas.style.width = `${buffer.width}px`;
+      pdfCanvas.style.height = `${buffer.height}px`;
+      pdfCanvas.getContext('2d', { alpha: false }).drawImage(buffer, 0, 0);
+      syncAnnotationCanvasSize();
+      redrawCanvas(annotationCanvas.getContext('2d'));
+
+      // In the background: a page turn waits for its swap, never for this.
+      renderAhead(pageNum, generation);
+    }
+
+    /**
+     * Keep the shown page's neighbours in buffers and forget the rest. The
+     * next page is rendered first, since presentations mostly go forward;
+     * one at a time, so the worker is free again quickly when the presenter
+     * turns before both are done.
+     * @param {number} pageNum      The page just shown
+     * @param {number} generation   showGeneration it was shown under
+     */
+    async function renderAhead(pageNum, generation) {
+      for (const n of pageBuffers.keys()) {
+        if (Math.abs(n - pageNum) > 1) pageBuffers.delete(n);
+      }
+      for (const n of [pageNum + 1, pageNum - 1]) {
+        if (n < 1 || n > AppState.pageCount) continue;
+        if (generation !== showGeneration || !AppState.isPresenting) return;
+        try { await getPageBuffer(n); } catch { /* rendered on demand if turned to */ }
       }
     }
 
@@ -3894,6 +3988,7 @@
         // Screenshots and strokes belong to the previous document
         AppState.screenshots = [];
         AppState.strokes.clear();
+        clearPageBuffers();
         AppState.redoStack.clear();
         AppState.resumePage = 1;
 
@@ -4211,11 +4306,10 @@
         await waitForViewportResize();
       } catch { /* continue without fullscreen */ }
 
-      // Render the starting page (now at the correct fullscreen dimensions).
-      await renderPage(AppState.pdfJsDoc, AppState.currentPage, pdfCanvas);
-      syncAnnotationCanvasSize();
-      const ctx = annotationCanvas.getContext('2d');
-      redrawCanvas(ctx);
+      // Show the starting page (now at the correct fullscreen dimensions).
+      // Not awaited past the swap: showPage goes on to render the
+      // neighbouring pages ahead, and the cursor should hide meanwhile.
+      showPage(AppState.currentPage);
 
       // Hide the mouse cursor. Browsers keep showing the previous cursor image
       // until the next pointer movement, so a small timer after going fullscreen
@@ -4295,11 +4389,7 @@
       const next = AppState.currentPage + delta;
       if (next < 1 || next > AppState.pageCount) return;
       AppState.currentPage = next;
-      await renderPage(AppState.pdfJsDoc, AppState.currentPage, pdfCanvas);
-      syncAnnotationCanvasSize();
-      const ctx = annotationCanvas.getContext('2d');
-      ctx.clearRect(0, 0, annotationCanvas.width, annotationCanvas.height);
-      redrawCanvas(ctx);
+      await showPage(next);
     }
 
     // ── PresenterModule — keyboard shortcuts ─────────────────────
