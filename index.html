@@ -55,6 +55,17 @@
       gap: 16px;
     }
 
+    /* The title and its byline stack; the header row centres the pair
+       against the About and Help buttons. */
+    #landing-title h1 { line-height: 1.1; }
+
+    #landing-byline {
+      font-size: 0.8rem;
+      color: #777;
+      letter-spacing: 0.02em;
+      margin-top: 2px;
+    }
+
     /* Shortcut legend, shown in the Help dialog (which draws the box). */
 
     #shortcut-legend h2 {
@@ -559,7 +570,10 @@
   <section id="landing">
 
     <div id="landing-header">
-      <h1>PDFhero</h1>
+      <div id="landing-title">
+        <h1>PDFhero</h1>
+        <p id="landing-byline">by NoSocial.Net</p>
+      </div>
       <button id="btn-about">About</button>
       <button id="btn-help">Help</button>
     </div>
