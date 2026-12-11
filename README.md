@@ -88,7 +88,14 @@ nothing on the critical path that can drop the deck mid-sentence.
   the ink lands where you drew it and stays sharp at any zoom.
 - **Screenshots.** `S` (or a long press) captures the slide with its ink as a
   PNG onto a stack; download the whole stack at the end, each file named with
-  its capture order and page number so they sort the way you presented.
+  its capture order, page number and resolution so they sort the way you
+  presented. The picker beside the download button sets the resolution:
+  **Screen** (as seen — what you captured), **Original** (the resolution of the
+  page's images, 72 dpi for vector pages), or a fixed 72, 96, 150, 203, 300,
+  600 or 1200 dpi. Anything but Screen re-renders the page, up or down, with
+  your ink redrawn at the same scale, so vector slides stay sharp. The dpi is
+  written into each PNG, so image editors and print dialogs open it at its
+  real size.
 - Nothing is uploaded. Saving is a normal browser download.
 
 ### Knowing what you are presenting
@@ -101,7 +108,7 @@ and document properties — before you find out on stage:
 | **Viewport size** | the pixel size PDFhero will actually render into |
 | **File size** | |
 | **PDF version** | from the header, or the catalog's `/Version` when newer |
-| **Document size** | page geometry, in PDF points |
+| **Document size** | page geometry, in PDF points, and its pixel size at 300 dpi for reference |
 | **Page count** | |
 | **Orientation** | portrait vs landscape page counts (with `/Rotate` applied) and the page proportions, e.g. 16:9 |
 | **Creator** | the application the document was made in |

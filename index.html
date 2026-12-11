@@ -241,6 +241,19 @@
       font-size: 0.9rem;
     }
 
+    /* Sized to finish the present row rather than wrap onto a line of its
+       own; the open list still shows each option in full. */
+    #screenshot-dpi {
+      width: 110px;
+      padding: 7px 0;
+      background: #16213e;
+      border: 1px solid #0f3460;
+      border-radius: 6px;
+      color: #e0e0e0;
+      font-size: 0.8rem;
+      flex-shrink: 0;
+    }
+
     #start-page-input {
       width: 58px;
       padding: 6px 8px;
@@ -562,6 +575,18 @@
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
       <button id="btn-save" disabled>Save hero copy</button>
       <button id="btn-download-screenshots" disabled>Download screenshots</button>
+      <select id="screenshot-dpi" aria-label="Screenshot resolution"
+              title="Resolution of downloaded screenshots: as seen on screen, the document's original, or a fixed dpi (pages are re-rendered, up or down)">
+        <option value="screen" selected>Screen</option>
+        <option value="original">Original</option>
+        <option value="72">72 dpi</option>
+        <option value="96">96 dpi</option>
+        <option value="150">150 dpi</option>
+        <option value="203">203 dpi</option>
+        <option value="300">300 dpi</option>
+        <option value="600">600 dpi</option>
+        <option value="1200">1200 dpi</option>
+      </select>
     </div>
 
     <!-- Shortcut legend — moved after the metadata / present block -->
@@ -3402,8 +3427,14 @@
      *
      * @param {{fnArray: number[], argsArray: any[]}} opList
      * @param {number[]} view  The page's [x0, y0, x1, y1] in user space
+     * It also measures the page's *original* resolution: the pixels per
+     * inch of the image that takes up the most room on the page, as placed
+     * (a 2550 px wide scan on an 8.5 in page is 300 dpi). Pages with no
+     * images have none — they are vector, sharp at any resolution.
+     *
      * @returns {{scanned: boolean, invisibleText: boolean,
-     *            textUnderImage: boolean, imagesDrawn: number}}
+     *            textUnderImage: boolean, imagesDrawn: number,
+     *            imageDpi: number|null}}
      */
     function scanOperatorList(opList, view) {
       const O = pdfjsLib.OPS;
@@ -3426,6 +3457,8 @@
       let covered = 0;
       let invisibleText = false;
       let imagesDrawn = 0;
+      let imageDpi = null;
+      let biggestImageArea = 0;
 
       const { fnArray, argsArray } = opList;
       for (let i = 0; i < fnArray.length; i++) {
@@ -3457,6 +3490,18 @@
           // is summed rather than required of one image.
           if (w > 0 && h > 0) covered += w * h;
           if (coveredAt === -1 && covered >= 0.7 * pageArea) coveredAt = i;
+
+          // Pixel size: [objId, w, h] for XObjects, an image object for
+          // inline images and masks.
+          const pxW = fn === O.paintImageXObject ? args[1] : args?.[0]?.width;
+          const pxH = fn === O.paintImageXObject ? args[2] : args?.[0]?.height;
+          const placedW = Math.hypot(ctm[0], ctm[1]);   // points
+          const placedH = Math.hypot(ctm[2], ctm[3]);
+          if (pxW > 0 && pxH > 0 && placedW > 0 && placedH > 0 && w > 0 && h > 0 &&
+              w * h > biggestImageArea) {
+            biggestImageArea = w * h;
+            imageDpi = Math.round(Math.max(pxW / (placedW / 72), pxH / (placedH / 72)));
+          }
         }
       }
       return {
@@ -3464,6 +3509,7 @@
         invisibleText,
         textUnderImage: firstText !== -1 && coveredAt !== -1 && firstText < coveredAt,
         imagesDrawn,
+        imageDpi,
       };
     }
 
@@ -3710,13 +3756,15 @@
           if (foia) a.foia.push(n);
           a.perPage.push({
             page: n, scanned: ops.scanned, ocr, textItems: items.length,
-            invisibleText: ops.invisibleText, ...boxes, redactAnnots, foia,
+            invisibleText: ops.invisibleText, imageDpi: ops.imageDpi,
+            ...boxes, redactAnnots, foia,
           });
         } catch (err) {
           console.warn(`Page ${n} analysis failed:`, err);
         }
       }
       if (isStale()) return;
+      updateDpiLabels(a.perPage.map((pp) => pp.imageDpi));
 
       // ── OCR ─────────────────────────────────────────────────────
       let ocrText;
@@ -3802,10 +3850,12 @@
         const meta = await extractMetadata(AppState.pdfBytes);
 
         // Populate metadata panel
-        document.getElementById('meta-size').textContent =
-          (meta.width != null && meta.height != null)
-            ? `${meta.width} × ${meta.height} pt`
+        const showSize = (w, h) => {
+          document.getElementById('meta-size').textContent = (w != null && h != null)
+            ? `${w} × ${h} pt · ${Math.round(w / 72 * 300)} × ${Math.round(h / 72 * 300)} px at 300 dpi`
             : 'N/A';
+        };
+        showSize(meta.width, meta.height);
         document.getElementById('meta-viewport').textContent =
           `${window.innerWidth} × ${window.innerHeight}`;
         document.getElementById('meta-page-count').textContent =
@@ -3853,6 +3903,18 @@
 
         // Ready to present
         document.getElementById('btn-present').disabled = false;
+
+        // pdfcpu lists a mixed document's page sizes in no fixed order, so
+        // its "first" size need not be page 1's. PDF.js knows page 1 exactly.
+        try {
+          const [x0, y0, x1, y1] = (await doc.getPage(1)).view;
+          const round2 = (v) => Math.round(v * 100) / 100;
+          showSize(round2(Math.abs(x1 - x0)), round2(Math.abs(y1 - y0)));
+        } catch { /* keep the parsed size */ }
+
+        document.querySelector('#screenshot-dpi option[value="original"]').textContent =
+          'Original …';
+        updateDpiLabels(null);
 
         // Orientation, OCR and redactions need the pages themselves; work
         // them out in the background.
@@ -4464,7 +4526,8 @@
       // takes its place in the stack immediately, so holding S down cannot
       // reorder the stack if one encode finishes ahead of an earlier one.
       const page = AppState.currentPage;
-      /** @type {{page:number, blob:Promise<Blob>}|null} */
+      /** @type {{page:number, blob:Promise<Blob>, width:number, height:number,
+       *          strokes:object[], inkScale:number}|null} */
       let entry = null;
 
       try {
@@ -4495,7 +4558,12 @@
           });
         }
 
-        entry = { page, blob };
+        // The ink is copied, not referenced: drawing on after the capture
+        // must not change a screenshot that is re-rendered at another dpi.
+        const strokes = (AppState.strokes.get(page) ?? [])
+          .map((st) => ({ ...st, points: st.points.slice() }));
+        const inkScale = annCv.width / parseFloat(annCv.style.width || annCv.width);
+        entry = { page, blob, width: w, height: h, strokes, inkScale };
         AppState.screenshots.push(entry);
         updateScreenshotButton();
         showCaptureToast(
@@ -4910,6 +4978,215 @@
       }
     }
 
+    // ── Screenshot resolution ─────────────────────────────────────
+    //
+    // A screenshot is captured at the size the slide had on screen. The
+    // resolution picker beside the download button can override that: each
+    // page is then rendered afresh by PDF.js at the chosen dpi — up or down —
+    // with the ink captured alongside it redrawn on top at the same scale, so
+    // vector pages stay sharp rather than being stretched pixels.
+
+    /** Fixed resolutions offered after "Screen" and "Original". */
+    const SCREENSHOT_DPIS = [72, 96, 150, 203, 300, 600, 1200];
+
+    /**
+     * Browsers refuse canvases past these sizes (Chrome's limits; Safari's
+     * are lower and are caught by the encode failing). A render that would
+     * exceed them is made at the highest resolution that fits instead.
+     */
+    const MAX_CANVAS_SIDE = 32767;
+    const MAX_CANVAS_AREA = 268_000_000;
+
+    /** Pixels per inch of a page `pt` points wide shown `px` pixels wide. */
+    const dpiOf = (px, pt) => Math.round(px / (pt / 72));
+
+    /**
+     * Original resolution of a page: that of its largest image, or null for a
+     * vector page.
+     * @param {PDFPageProxy} page
+     * @returns {Promise<number|null>}
+     */
+    async function pageOriginalDpi(page) {
+      return scanOperatorList(await page.getOperatorList(), page.view).imageDpi;
+    }
+
+    /**
+     * Keep the picker's first two labels informative: the dpi the first page
+     * is shown at on this screen, and the documents' original resolution once
+     * the page analysis has measured it.
+     * @param {number[]|null} [originalDpis]  Per-page original dpi, if known
+     */
+    async function updateDpiLabels(originalDpis) {
+      const select = document.getElementById('screenshot-dpi');
+      const doc = AppState.pdfJsDoc;
+      const screenOpt = select.querySelector('option[value="screen"]');
+      const originalOpt = select.querySelector('option[value="original"]');
+      if (!doc) {
+        screenOpt.textContent = 'Screen';
+        originalOpt.textContent = 'Original';
+        return;
+      }
+      try {
+        const page = await doc.getPage(1);
+        const { width, height } = page.getViewport({ scale: 1 });
+        const fit = Math.min(window.innerWidth / width, window.innerHeight / height);
+        screenOpt.textContent = `Screen ~${Math.round(fit * 72)} dpi`;
+      } catch { /* keep the old label */ }
+      if (originalDpis) {
+        const found = [...new Set(originalDpis.filter((d) => d != null))];
+        originalOpt.textContent =
+          found.length === 0 ? 'Original 72 dpi'
+          : found.length === 1 && !originalDpis.includes(null) ? `Original ${found[0]} dpi`
+          : 'Original (mixed)';
+      }
+    }
+
+    /**
+     * Write the resolution into a PNG as a pHYs chunk, so image editors and
+     * print dialogs open it at its physical size rather than assuming 72 or
+     * 96 dpi. Any pHYs chunk already present is replaced.
+     * @param {Blob} png
+     * @param {number} dpi
+     * @returns {Promise<Blob>}
+     */
+    async function setPngDpi(png, dpi) {
+      const bytes = new Uint8Array(await png.arrayBuffer());
+      const u32 = (b, at) => ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
+      const ppm = Math.round(dpi / 0.0254);
+      const body = new Uint8Array(13);
+      const dv = new DataView(body.buffer);
+      body.set([0x70, 0x48, 0x59, 0x73]);          // "pHYs"
+      dv.setUint32(4, ppm);
+      dv.setUint32(8, ppm);
+      body[12] = 1;                                  // unit: metre
+      const chunk = new Uint8Array(21);
+      new DataView(chunk.buffer).setUint32(0, 9);    // data length
+      chunk.set(body, 4);
+      new DataView(chunk.buffer).setUint32(17, crc32(body));
+
+      const parts = [bytes.subarray(0, 8)];
+      let at = 8;
+      while (at + 12 <= bytes.length) {
+        const len = u32(bytes, at);
+        const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+        const end = at + 12 + len;
+        if (type !== 'pHYs') parts.push(bytes.subarray(at, end));
+        if (type === 'IHDR') parts.push(chunk);
+        at = end;
+      }
+      return new Blob(parts, { type: 'image/png' });
+    }
+
+    /** @type {Uint32Array|null} */
+    let crcTable = null;
+
+    /**
+     * CRC-32 as PNG chunks use it.
+     * @param {Uint8Array} bytes
+     * @returns {number}
+     */
+    function crc32(bytes) {
+      if (!crcTable) {
+        crcTable = new Uint32Array(256);
+        for (let n = 0; n < 256; n++) {
+          let c = n;
+          for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+          crcTable[n] = c >>> 0;
+        }
+      }
+      let c = 0xFFFFFFFF;
+      for (const b of bytes) c = crcTable[(c ^ b) & 0xFF] ^ (c >>> 8);
+      return (c ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    /**
+     * Render one captured screenshot again at `dpi`: the page by PDF.js, then
+     * the ink it was captured with, scaled from the canvas it was drawn on.
+     *
+     * When the browser cannot hold a canvas that large the resolution is
+     * lowered until it can, and the dpi actually used is returned.
+     *
+     * @param {{page:number, strokes:object[], inkScale:number}} shot
+     * @param {number} dpi
+     * @returns {Promise<{blob: Blob, dpi: number}>}
+     */
+    async function renderScreenshotAt(shot, dpi) {
+      const page = await AppState.pdfJsDoc.getPage(shot.page);
+      const base = page.getViewport({ scale: 1 });
+      let scale = dpi / 72;
+      const fits = Math.min(
+        MAX_CANVAS_SIDE / (base.width * scale),
+        MAX_CANVAS_SIDE / (base.height * scale),
+        Math.sqrt(MAX_CANVAS_AREA / (base.width * base.height * scale * scale)),
+      );
+      if (fits < 1) scale *= fits;
+
+      for (let attempt = 0; attempt < 4; attempt++, scale /= 2) {
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        try {
+          if (!ctx) throw new Error('canvas too large');
+          await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+          for (const stroke of shot.strokes) {
+            const pts = stroke.points;
+            if (pts.length < 2) continue;
+            const fx = canvas.width / stroke.canvasWidth;
+            const fy = canvas.height / stroke.canvasHeight;
+            ctx.save();
+            ctx.strokeStyle = stroke.color;
+            ctx.lineWidth = (stroke.lineWidth || 3) * shot.inkScale * fx;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            ctx.moveTo(pts[0].x * fx, pts[0].y * fy);
+            for (let i = 1; i < pts.length - 1; i++) {
+              ctx.quadraticCurveTo(pts[i].x * fx, pts[i].y * fy,
+                                   (pts[i].x + pts[i + 1].x) / 2 * fx,
+                                   (pts[i].y + pts[i + 1].y) / 2 * fy);
+            }
+            ctx.lineTo(pts[pts.length - 1].x * fx, pts[pts.length - 1].y * fy);
+            ctx.stroke();
+            ctx.restore();
+          }
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+          if (!blob) throw new Error('PNG encoding failed');
+          const used = dpiOf(canvas.width, base.width);
+          if (used < dpi) console.warn(`[PDFhero] page ${shot.page}: ${dpi} dpi is too large for this browser, saved at ${used} dpi`);
+          return { blob, dpi: used };
+        } catch (err) {
+          if (attempt === 3) throw err;
+        } finally {
+          canvas.width = canvas.height = 0;   // release the bitmap now
+          page.cleanup();
+        }
+      }
+      throw new Error('render failed');
+    }
+
+    /**
+     * The PNG for one screenshot at the resolution picked beside the download
+     * button, with that resolution written into the file.
+     * @param {object} shot  An AppState.screenshots entry
+     * @param {string} choice  "screen", "original" or a dpi
+     * @returns {Promise<{blob: Blob, dpi: number}>}
+     */
+    async function screenshotAt(shot, choice) {
+      if (choice === 'screen') {
+        const page = await AppState.pdfJsDoc.getPage(shot.page);
+        const dpi = dpiOf(shot.width, page.getViewport({ scale: 1 }).width);
+        return { blob: await setPngDpi(await shot.blob, dpi), dpi };
+      }
+      let dpi = Number(choice);
+      if (choice === 'original') {
+        dpi = (await pageOriginalDpi(await AppState.pdfJsDoc.getPage(shot.page))) ?? 72;
+      }
+      const rendered = await renderScreenshotAt(shot, dpi);
+      return { blob: await setPngDpi(rendered.blob, rendered.dpi), dpi: rendered.dpi };
+    }
+
     /**
      * Build the filename for one captured screenshot.
      *
@@ -4921,12 +5198,13 @@
      * @param {string} base  Original filename without extension
      * @param {number} seq   1-based position in the capture stack
      * @param {number} page  Page number that was captured
+     * @param {number} dpi   Resolution of the file
      * @returns {string}
      */
-    function screenshotFileName(base, seq, page) {
+    function screenshotFileName(base, seq, page, dpi) {
       const s = String(seq).padStart(3, '0');
       const p = String(page).padStart(3, '0');
-      return `${base}-${s}-p${p}-PDFhero.png`;
+      return `${base}-${s}-p${p}-${dpi}dpi-PDFhero.png`;
     }
 
     /**
@@ -4944,16 +5222,18 @@
 
       const base = AppState.originalFileName ?? 'document';
       const btn = document.getElementById('btn-download-screenshots');
+      const choice = document.getElementById('screenshot-dpi').value;
 
       // Guard against a second click mid-run queueing a duplicate batch.
       btn.disabled = true;
       try {
         for (let i = 0; i < shots.length; i++) {
-          const blob = await shots[i].blob;
+          if (choice !== 'screen') btn.textContent = `Rendering ${i + 1}/${shots.length}…`;
+          const { blob, dpi } = await screenshotAt(shots[i], choice);
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = screenshotFileName(base, i + 1, shots[i].page);
+          a.download = screenshotFileName(base, i + 1, shots[i].page, dpi);
           // Anchors must be in the document for the click to count as a
           // user-initiated download in some browsers.
           document.body.appendChild(a);
@@ -4986,6 +5266,7 @@
     }
     updateViewportSize();
     window.addEventListener('resize', updateViewportSize);
+    window.addEventListener('resize', () => { if (!AppState.isPresenting) updateDpiLabels(null); });
 
     // Initialise pdfcpu WASM at startup (non-blocking)
     initPdfcpu();
