@@ -34,9 +34,9 @@
       display: flex;
       flex-direction: column;
       gap: 16px;
-      /* Wide enough that the four items of #present-controls — present, start
-         page, save, download — still sit on one line once the screenshot
-         count grows the last label. */
+      /* Wide enough that #present-controls — present and start page on the
+         left, resolution and download on the right — still sits on one line
+         once the screenshot count grows the last label. */
       max-width: 740px;
       margin: 0 auto;
       padding: 32px 24px 48px;
@@ -241,11 +241,8 @@
       font-size: 0.9rem;
     }
 
-    /* Sized to finish the present row rather than wrap onto a line of its
-       own; the open list still shows each option in full. */
     #screenshot-dpi {
-      width: 110px;
-      padding: 7px 0;
+      padding: 7px 2px;
       background: #16213e;
       border: 1px solid #0f3460;
       border-radius: 6px;
@@ -309,7 +306,7 @@
     }
 
     /* Last and least of the present row: a size down from the actions beside
-       it, but packed in with them at the left rather than pushed right. */
+       it, at the right end after its resolution picker. */
     #btn-download-screenshots {
       font-size: 0.85rem;
     }
@@ -317,6 +314,18 @@
     #present-controls #btn-download-screenshots { padding: 9px 12px; }
 
     #btn-save:hover { background: #1a4a7a; }
+
+    /* Right end of the file row: saving is the way out, the choose buttons
+       the ways in. */
+    #file-row #btn-save {
+      margin-left: auto;
+      padding: 8px 14px;
+      white-space: nowrap;
+    }
+
+    /* Right end of the present row: the screenshot resolution, then the
+       download it applies to. */
+    #present-controls #screenshot-dpi { margin-left: auto; }
 
     #btn-download-screenshots:not(:disabled):hover { background: #1a4a7a; }
 
@@ -534,7 +543,8 @@
       <button id="btn-about">About</button>
     </div>
 
-    <!-- Top action row: open a PDF, or build one out of images. Each visually
+    <!-- Top action row: open a PDF, or build one out of images, and on the
+         right save the hero copy. Each visually
          hidden input stays immediately before the label that renders as its
          button. -->
     <div id="file-row">
@@ -543,6 +553,8 @@
       <input type="file" id="image-input" accept="image/*" multiple
              aria-label="Select images to combine into a PDF" />
       <label id="btn-choose-images" for="image-input">Choose images</label>
+      <!-- The way out, opposite the ways in. -->
+      <button id="btn-save" disabled>Save hero copy</button>
     </div>
 
     <!-- Metadata panel (always visible) -->
@@ -567,14 +579,12 @@
       <div class="meta-row"><span class="meta-label">Metadata source</span><span id="meta-source"></span></div>
     </div>
 
-    <!-- Present controls: the action, the page it starts on, then the two
-         outputs — saving the annotated PDF and the screenshot stack. -->
+    <!-- Present controls: the action and the page it starts on; on the
+         right, the screenshot stack's resolution and its download. -->
     <div id="present-controls">
       <button id="btn-present" disabled>Present as a hero</button>
       <label for="start-page-input">Start page:</label>
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
-      <button id="btn-save" disabled>Save hero copy</button>
-      <button id="btn-download-screenshots" disabled>Download screenshots</button>
       <select id="screenshot-dpi" aria-label="Screenshot resolution"
               title="Resolution of downloaded screenshots: as seen on screen, the document's original, or a fixed dpi (pages are re-rendered, up or down)">
         <option value="screen" selected>Screen</option>
@@ -587,6 +597,7 @@
         <option value="600">600 dpi</option>
         <option value="1200">1200 dpi</option>
       </select>
+      <button id="btn-download-screenshots" disabled>Download screenshots</button>
     </div>
 
     <!-- Shortcut legend — moved after the metadata / present block -->
