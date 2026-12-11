@@ -207,6 +207,9 @@
     .meta-warn { color: #ff6b6b; font-weight: 600; }
     .meta-pending { color: #888; font-style: italic; }
 
+    /* The source doubles as the link to the full metadata report. */
+    #meta-source a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+
     .meta-source-pdfcpu   { color: #4caf8a; }  /* green-ish: full pdfcpu */
     .meta-source-fallback { color: #e0a040; }  /* amber: direct parsing only */
     .meta-source-partial  { color: #b0b040; }  /* yellow: mixed */
@@ -2942,6 +2945,7 @@
           const info = await pdfcpuInfo(pdfBytes);
           if (info != null) {
             wasmMeta = pdfcpuInfoToMeta(info);
+            wasmMeta.raw = info;
             metaSource = 'pdfcpu';
           }
         } catch (err) {
@@ -3024,6 +3028,8 @@
       }
       meta.source = metaSource;
       meta.provenance = provenance;
+      // pdfcpu's whole answer, for the metadata report.
+      meta.pdfcpuInfo = wasmMeta?.raw ?? null;
       logMetaProvenance(meta);
 
       // Populate AppState.meta
@@ -3929,16 +3935,28 @@
         document.getElementById('meta-icc').textContent =
           meta.iccProfiles.length > 0 ? meta.iccProfiles.join(', ') : 'N/A';
         const metaSourceEl = document.getElementById('meta-source');
+        let sourceText;
         if (meta.source === 'pdfcpu') {
-          metaSourceEl.textContent = 'pdfcpu WASM';
+          sourceText = 'pdfcpu WASM';
           metaSourceEl.className = 'meta-source-pdfcpu';
         } else if (meta.source === 'fallback') {
-          metaSourceEl.textContent = 'direct parsing';
+          sourceText = 'direct parsing';
           metaSourceEl.className = 'meta-source-fallback';
         } else {
-          metaSourceEl.textContent = meta.source ?? 'N/A';
+          sourceText = meta.source ?? 'N/A';
           metaSourceEl.className = 'meta-source-partial';
         }
+        // The source names where the values came from; following it gets
+        // all of them, in full, as a text file.
+        const reportLink = document.createElement('a');
+        reportLink.href = '#';
+        reportLink.textContent = sourceText;
+        reportLink.title = 'Download the full metadata as a text file — everything a hero copy erases';
+        reportLink.addEventListener('click', (e) => {
+          e.preventDefault();
+          downloadMetadataReport();
+        });
+        metaSourceEl.replaceChildren(reportLink);
 
         // Load PDF with PDF.js
         const doc = await loadPdf(AppState.pdfBytes);
@@ -4846,6 +4864,386 @@
       doc.catalog.set(PDFName.of('Metadata'), context.register(xmpStream));
 
       return { jpegsStripped, objectsDropped };
+    }
+
+    // ── Metadata report ───────────────────────────────────────────
+    //
+    // The "Metadata source" link downloads everything the document says about
+    // itself as plain text: the panel, each reader's raw output, and — from
+    // the same walk over the file that cleanMetadata() makes, but read-only —
+    // every piece of metadata a hero copy erases, in full: the Info
+    // dictionary, XMP packets at every level, private application data,
+    // camera and GPS details inside embedded photos, and the old revisions
+    // incremental saves left behind.
+
+    /**
+     * Render a pdf-lib object as text, following dictionaries and arrays a
+     * few levels deep.
+     * @param {any} obj
+     * @param {number} [depth=0]
+     * @returns {string}
+     */
+    function pdfValueText(obj, depth = 0) {
+      const { PDFString, PDFHexString, PDFName, PDFNumber, PDFBool, PDFNull,
+              PDFArray, PDFDict, PDFRef, PDFStream } = PDFLib;
+      if (obj === undefined || obj === null) return 'null';
+      if (obj instanceof PDFString || obj instanceof PDFHexString) {
+        try { return JSON.stringify(obj.decodeText()); } catch { return obj.toString(); }
+      }
+      if (obj instanceof PDFName) return '/' + obj.decodeText();
+      if (obj instanceof PDFNumber) return String(obj.asNumber());
+      if (obj instanceof PDFBool || obj instanceof PDFNull) return obj.toString();
+      if (obj instanceof PDFRef) return `${obj.objectNumber} ${obj.generationNumber} R`;
+      if (obj instanceof PDFStream) return `stream (${obj.getContentsSize()} bytes) ${pdfValueText(obj.dict, depth)}`;
+      if (depth > 3) return '…';
+      if (obj instanceof PDFArray) {
+        return '[' + obj.asArray().map((v) => pdfValueText(v, depth + 1)).join(' ') + ']';
+      }
+      if (obj instanceof PDFDict) {
+        const pad = '  '.repeat(depth + 1);
+        const rows = [...obj.entries()].map(([k, v]) => `${pad}/${k.decodeText()} ${pdfValueText(v, depth + 1)}`);
+        return rows.length ? `<<\n${rows.join('\n')}\n${'  '.repeat(depth)}>>` : '<< >>';
+      }
+      return String(obj);
+    }
+
+    /**
+     * Read the metadata out of an EXIF (TIFF) block: who and what took the
+     * picture, when, and where — the tags that matter for privacy.
+     * @param {Uint8Array} tiff  The APP1 payload after "Exif\0\0"
+     * @returns {string[]}  "Tag: value" lines
+     */
+    function parseExif(tiff) {
+      const lines = [];
+      if (tiff.length < 8) return lines;
+      const le = tiff[0] === 0x49;                  // "II" little-endian, "MM" big
+      const dv = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength);
+      const u16 = (o) => dv.getUint16(o, le);
+      const u32 = (o) => dv.getUint32(o, le);
+      const TAGS = {
+        0x010E: 'ImageDescription', 0x010F: 'Make', 0x0110: 'Model', 0x0131: 'Software',
+        0x0132: 'DateTime', 0x013B: 'Artist', 0x8298: 'Copyright',
+        0x9003: 'DateTimeOriginal', 0x9004: 'DateTimeDigitized', 0x9286: 'UserComment',
+        0xA420: 'ImageUniqueID', 0xA430: 'CameraOwnerName', 0xA431: 'BodySerialNumber',
+        0xA433: 'LensMake', 0xA434: 'LensModel',
+      };
+      const GPS = { 1: 'GPSLatitudeRef', 2: 'GPSLatitude', 3: 'GPSLongitudeRef', 4: 'GPSLongitude',
+                    6: 'GPSAltitude', 7: 'GPSTimeStamp', 29: 'GPSDateStamp' };
+      const SIZES = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 };
+      const gps = {};
+      const readIfd = (offset, names, into, seen = new Set()) => {
+        if (!offset || offset + 2 > tiff.length || seen.has(offset)) return;
+        seen.add(offset);
+        const n = u16(offset);
+        for (let i = 0; i < n; i++) {
+          const e = offset + 2 + i * 12;
+          if (e + 12 > tiff.length) break;
+          const tag = u16(e), type = u16(e + 2), count = u32(e + 4);
+          const size = (SIZES[type] ?? 1) * count;
+          const at = size <= 4 ? e + 8 : u32(e + 8);
+          if (at + size > tiff.length) continue;
+          if (tag === 0x8769 || tag === 0x8825) {    // Exif and GPS sub-IFDs
+            readIfd(u32(e + 8), tag === 0x8825 ? GPS : TAGS, tag === 0x8825 ? gps : into, seen);
+            continue;
+          }
+          const name = names[tag];
+          if (!name) continue;
+          let value;
+          if (type === 2 || type === 7) {
+            value = new TextDecoder('latin1').decode(tiff.subarray(at, at + count)).replace(/\0+$/, '').trim();
+          } else if (type === 5 || type === 10) {
+            value = [];
+            for (let k = 0; k < count; k++) {
+              const num = type === 5 ? u32(at + k * 8) : dv.getInt32(at + k * 8, le);
+              const den = type === 5 ? u32(at + k * 8 + 4) : dv.getInt32(at + k * 8 + 4, le);
+              value.push(den ? num / den : 0);
+            }
+          } else if (type === 3) {
+            value = u16(at);
+          } else if (type === 4) {
+            value = u32(at);
+          } else continue;
+          into[name] = value;
+        }
+      };
+      const fields = {};
+      readIfd(u32(4), TAGS, fields);
+      for (const [k, v] of Object.entries(fields)) if (v !== '') lines.push(`${k}: ${v}`);
+      const dms = (v) => Array.isArray(v) && v.length === 3 ? v[0] + v[1] / 60 + v[2] / 3600 : null;
+      const lat = dms(gps.GPSLatitude);
+      const lon = dms(gps.GPSLongitude);
+      if (lat != null && lon != null) {
+        const sLat = gps.GPSLatitudeRef === 'S' ? -lat : lat;
+        const sLon = gps.GPSLongitudeRef === 'W' ? -lon : lon;
+        lines.push(`GPS position: ${sLat.toFixed(6)}, ${sLon.toFixed(6)}`);
+      }
+      if (Array.isArray(gps.GPSAltitude)) lines.push(`GPS altitude: ${gps.GPSAltitude[0].toFixed(1)} m`);
+      if (gps.GPSDateStamp) lines.push(`GPS date: ${gps.GPSDateStamp}`);
+      return lines;
+    }
+
+    /**
+     * Describe the metadata segments of a JPEG: EXIF tags, embedded XMP,
+     * Photoshop/IPTC blocks and comments — what stripJpegMetadata() drops.
+     * @param {Uint8Array} jpg
+     * @returns {string[]}
+     */
+    function describeJpegMetadata(jpg) {
+      const out = [];
+      if (jpg.length < 4 || jpg[0] !== 0xFF || jpg[1] !== 0xD8) return out;
+      const latin1 = (b) => new TextDecoder('latin1').decode(b);
+      let at = 2;
+      while (at + 4 <= jpg.length && jpg[at] === 0xFF) {
+        const marker = jpg[at + 1];
+        if (marker === 0xFF) { at++; continue; }
+        if (marker === 0xDA) break;
+        const len = (jpg[at + 2] << 8) | jpg[at + 3];
+        if (len < 2 || at + 2 + len > jpg.length) break;
+        const seg = jpg.subarray(at + 4, at + 2 + len);
+        if (marker === 0xE1 && latin1(seg.subarray(0, 6)) === 'Exif\0\0') {
+          out.push(`EXIF (${len} bytes):`);
+          for (const line of parseExif(seg.subarray(6))) out.push(`  ${line}`);
+        } else if (marker === 0xE1 && latin1(seg.subarray(0, 29)).startsWith('http://ns.adobe.com/xap/1.0/')) {
+          out.push(`XMP (${len} bytes):`);
+          out.push(new TextDecoder().decode(seg.subarray(29)).trim());
+        } else if (marker === 0xE1) {
+          out.push(`APP1 (${len} bytes)`);
+        } else if (marker === 0xED) {
+          out.push(`Photoshop / IPTC (${len} bytes)`);
+        } else if (marker === 0xEC) {
+          out.push(`APP12 / Ducky (${len} bytes)`);
+        } else if (marker === 0xFE) {
+          out.push(`Comment: ${JSON.stringify(latin1(seg))}`);
+        }
+        at += 2 + len;
+      }
+      return out;
+    }
+
+    /**
+     * Everything a hero copy erases, read from the document without changing
+     * it. Mirrors the walk in cleanMetadata().
+     * @param {PDFDocument} doc
+     * @returns {string[]}  Report lines
+     */
+    function inventoryMetadata(doc) {
+      const { PDFName, PDFDict, PDFArray, PDFRef, PDFStream, PDFRawStream,
+              decodePDFRawStream } = PDFLib;
+      const context = doc.context;
+      const lines = [];
+      const section = (title) => lines.push('', `== ${title} ==`, '');
+      const xmlOf = (stream) => {
+        try {
+          return new TextDecoder().decode(stream instanceof PDFRawStream
+            ? decodePDFRawStream(stream).decode() : stream.getContents()).trim();
+        } catch (err) {
+          return `(could not decode: ${err.message ?? err})`;
+        }
+      };
+
+      // ── Info dictionary ─────────────────────────────────────────
+      section('Document Info dictionary');
+      const info = doc.getInfoDict();
+      const entries = [...info.entries()];
+      if (entries.length === 0) lines.push('(empty)');
+      for (const [key, value] of entries) {
+        const k = key.decodeText();
+        const fate = INFO_KEYS_KEPT.has(k) ? 'kept' : 'erased';
+        lines.push(`/${k} ${pdfValueText(value)}    [${fate}]`);
+      }
+
+      // ── Walk what is reachable ──────────────────────────────────
+      const pageOf = new Map(doc.getPages().map((pg, i) => [pg.ref.tag, i + 1]));
+      const trailer = context.trailerInfo;
+      const live = new Set();
+      const work = [trailer.Root, trailer.Info, trailer.Encrypt].filter(Boolean)
+        .map((obj) => ({ obj, owner: null }));
+      const xmps = [];
+      const pieces = [];
+      const jpegs = [];
+      const describeOwner = (ref, dict) => {
+        if (dict === doc.catalog) return 'document (catalog)';
+        if (ref && pageOf.has(ref.tag)) return `page ${pageOf.get(ref.tag)}`;
+        const sub = dict.get(PDFName.of('Subtype'));
+        const kind = sub instanceof PDFName ? sub.decodeText().toLowerCase() : 'object';
+        return ref ? `${kind} ${ref.objectNumber} ${ref.generationNumber} R` : kind;
+      };
+      while (work.length) {
+        let { obj, owner } = work.pop();
+        let ref = owner;
+        if (obj instanceof PDFRef) {
+          if (live.has(obj.tag)) continue;
+          live.add(obj.tag);
+          ref = obj;
+          obj = context.lookup(obj);
+        }
+        if (obj instanceof PDFStream) {
+          const filter = obj.dict.get(PDFName.of('Filter'));
+          const isDct = filter === PDFName.of('DCTDecode') ||
+            (filter instanceof PDFArray && filter.size() === 1 && filter.get(0) === PDFName.of('DCTDecode'));
+          if (isDct && obj instanceof PDFRawStream && ref) {
+            const found = describeJpegMetadata(obj.contents);
+            if (found.length) jpegs.push({ where: describeOwner(ref, obj.dict), found });
+          }
+          obj = obj.dict;
+        }
+        if (obj instanceof PDFDict) {
+          const md = obj.lookup(PDFName.of('Metadata'));
+          if (md instanceof PDFStream) xmps.push({ where: describeOwner(ref, obj), xml: xmlOf(md) });
+          const pi = obj.get(PDFName.of('PieceInfo'));
+          if (pi) pieces.push({ where: describeOwner(ref, obj), value: pdfValueText(context.lookup(pi) ?? pi) });
+          const lm = obj.get(PDFName.of('LastModified'));
+          if (lm) pieces.push({ where: describeOwner(ref, obj), value: `/LastModified ${pdfValueText(lm)}` });
+          for (const value of obj.values()) work.push({ obj: value, owner: ref });
+        } else if (obj instanceof PDFArray) {
+          for (let i = 0; i < obj.size(); i++) work.push({ obj: obj.get(i), owner: ref });
+        }
+      }
+
+      section(`XMP metadata packets (${xmps.length}) — erased; the document gets a fresh one`);
+      if (xmps.length === 0) lines.push('(none)');
+      for (const x of xmps) lines.push(`--- ${x.where} ---`, x.xml, '');
+
+      section(`Private application data, /PieceInfo (${pieces.length}) — erased`);
+      if (pieces.length === 0) lines.push('(none)');
+      for (const p of pieces) lines.push(`--- ${p.where} ---`, p.value, '');
+
+      section(`Metadata inside embedded JPEG images (${jpegs.length}) — erased`);
+      if (jpegs.length === 0) lines.push('(none)');
+      for (const j of jpegs) lines.push(`--- ${j.where} ---`, ...j.found, '');
+
+      // ── Left behind ─────────────────────────────────────────────
+      const orphans = context.enumerateIndirectObjects().filter(([r]) => !live.has(r.tag));
+      section(`Unreferenced objects: old revisions and leftovers (${orphans.length}) — erased`);
+      const META_KEYS = ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate'];
+      let shown = 0;
+      for (const [r, obj] of orphans) {
+        const dict = obj instanceof PDFStream ? obj.dict : obj;
+        if (!(dict instanceof PDFDict)) continue;
+        const type = dict.get(PDFName.of('Type'));
+        if (type === PDFName.of('Metadata') && obj instanceof PDFStream) {
+          lines.push(`--- old XMP packet, ${r.objectNumber} ${r.generationNumber} R ---`, xmlOf(obj), '');
+          shown++;
+        } else if (META_KEYS.some((k) => dict.has(PDFName.of(k)))) {
+          lines.push(`--- old Info dictionary, ${r.objectNumber} ${r.generationNumber} R ---`, pdfValueText(dict), '');
+          shown++;
+        }
+      }
+      if (orphans.length === 0) lines.push('(none)');
+      else if (shown === 0) lines.push('(none of them carry document metadata)');
+      return lines;
+    }
+
+    /**
+     * Earlier revisions of a document that was saved incrementally: each save
+     * appends changed objects after the old ones, which stay in the file. A
+     * parser keeps only the newest version, so the old values are read here
+     * from the raw bytes — every value an Info key has had, not just its
+     * current one.
+     * @param {Uint8Array} bytes
+     * @param {Record<string, string|null>} current  Key → value now in effect
+     * @returns {string[]}  Report lines
+     */
+    function scanEarlierRevisions(bytes, current) {
+      const lines = [];
+      let saves = 0;
+      for (let at = 0; (at = indexOfAscii(bytes, '%%EOF', at)) !== -1; at += 5) saves++;
+      lines.push(`File saved ${saves} time${saves === 1 ? '' : 's'} (count of %%EOF markers).`);
+      // Up to 64 MB as text; metadata in larger files is rarely beyond that.
+      const raw = bytesToLatin1(bytes, 64 * 1024 * 1024);
+      const KEYS = ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate'];
+      for (const key of KEYS) {
+        const re = new RegExp('\\/' + key + '(?![A-Za-z0-9])\\s*', 'g');
+        const seen = new Set();
+        let m;
+        while ((m = re.exec(raw)) !== null) {
+          const at = m.index + m[0].length;
+          let v = null;
+          if (raw[at] === '(') v = readPdfLiteralString(raw, at);
+          else if (raw[at] === '<' && raw[at + 1] !== '<') v = readPdfHexString(raw, at);
+          if (v && v !== current[key]) seen.add(v);
+        }
+        for (const v of seen) lines.push(`/${key} ${JSON.stringify(v)}    [earlier value — erased]`);
+      }
+      if (lines.length === 1) lines.push('(no earlier Info values found in plain text)');
+      return lines;
+    }
+
+    /**
+     * Build the full metadata report for the loaded document and download it
+     * as a .txt file next to the PDF's name.
+     * @returns {Promise<void>}
+     */
+    async function downloadMetadataReport() {
+      if (!AppState.pdfBytes) return;
+      try {
+        const name = AppState.originalFileName ?? 'document';
+        const lines = [
+          `PDFhero metadata report — ${document.getElementById('meta-filename').textContent}`,
+          `Generated ${new Date().toISOString()} by ${heroBrand()}`,
+          '',
+          'Everything marked "erased" is removed from a hero copy saved by PDFhero.',
+        ];
+
+        lines.push('', '== Summary (as shown in the panel) ==', '');
+        for (const row of document.querySelectorAll('#metadata-panel .meta-row')) {
+          const [label, value] = row.querySelectorAll('span');
+          lines.push(`${label.textContent.padEnd(18)} ${value.textContent}`);
+        }
+
+        const meta = AppState.meta ?? {};
+        lines.push('', '== Where each value came from ==', '');
+        for (const [field, source] of Object.entries(meta.provenance ?? {})) {
+          lines.push(`${field.padEnd(14)} ${source}`);
+        }
+
+        try {
+          const doc = await loadForSaving(AppState.pdfBytes);
+          lines.push(...inventoryMetadata(doc));
+          const current = {};
+          for (const [k, v] of doc.getInfoDict().entries()) {
+            try { current[k.decodeText()] = v.decodeText?.() ?? null; } catch { /* not text */ }
+          }
+          lines.push('', '== Earlier revisions (incremental saves) ==', '');
+          lines.push(...scanEarlierRevisions(AppState.pdfBytes, current));
+        } catch (err) {
+          lines.push('', `(The document could not be read in full: ${err.message ?? err})`);
+        }
+
+        lines.push('', '== pdfcpu info (raw) ==', '');
+        lines.push(meta.pdfcpuInfo ? JSON.stringify(meta.pdfcpuInfo, null, 2) : '(pdfcpu did not report on this file)');
+
+        const analysis = AppState.analysis;
+        lines.push('', '== Page analysis ==', '');
+        if (analysis?.perPage?.length) {
+          for (const pg of analysis.perPage) {
+            const flags = [
+              pg.scanned && 'scanned', pg.ocr && 'OCR text',
+              pg.imageDpi && `images ${pg.imageDpi} dpi`,
+              pg.overlay && `${pg.overlay} box(es) over live text`,
+              pg.burned && `${pg.burned} burned-in box(es)`,
+              pg.opaque && `${pg.opaque} opaque box(es)`,
+              pg.redactAnnots && `${pg.redactAnnots} Redact annotation(s)`,
+              pg.foia && 'FOIA codes',
+            ].filter(Boolean);
+            lines.push(`page ${pg.page}: ${pg.textItems} text items${flags.length ? ' · ' + flags.join(' · ') : ''}`);
+          }
+        } else {
+          lines.push('(not finished yet — download again in a moment)');
+        }
+
+        const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${name}-metadata.txt`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        showError(`Metadata report failed: ${err.message ?? err}`);
+      }
     }
 
     // ── SaveModule ────────────────────────────────────────────────

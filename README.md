@@ -120,7 +120,7 @@ and document properties — before you find out on stage:
 | **PDF/X level** | e.g. PDF/X-4 — the standard the file claims |
 | **Output intent** | the rendering condition the colours are defined against |
 | **ICC profiles** | the *names* of the profiles actually embedded |
-| **Metadata source** | which reader each field came from |
+| **Metadata source** | which reader each field came from — and a link to the full metadata report |
 
 Orientation, OCR and redactions come from looking at the pages themselves, so
 they fill in a moment after the rest, in the background (up to the first 300
@@ -138,6 +138,13 @@ looks for solid black boxes, then compares them with the text layer:
 
 It is a heuristic: it finds black (not white) masking, and checking your own
 redactions still deserves a proper tool.
+
+Click the metadata source for the **full metadata report**, a text file with
+everything the document says about itself and what a hero copy erases: the
+whole Info dictionary, every XMP packet (document, page and image level),
+private application data, the EXIF of embedded photos down to camera serial
+numbers and GPS position, values left behind by earlier incremental saves,
+pdfcpu's raw output and the page analysis.
 
 Two readers run over every file: pdfcpu compiled to WebAssembly, and a direct
 parser for the fields pdfcpu does not report. Whichever answered is recorded
