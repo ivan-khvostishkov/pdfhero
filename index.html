@@ -305,8 +305,6 @@
 
     #btn-save:hover { background: #1a4a7a; }
 
-    #clean-metadata-label { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
-    #clean-metadata-label input { accent-color: #e94560; margin: 0; }
     #btn-download-screenshots:not(:disabled):hover { background: #1a4a7a; }
 
     /* Transient capture confirmation, shown over the slide in presenter view.
@@ -563,10 +561,6 @@
       <label for="start-page-input">Start page:</label>
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
       <button id="btn-save" disabled>Save hero copy</button>
-      <label id="clean-metadata-label" for="clean-metadata-input"
-             title="Strip author, dates, tool history, XMP, private app data, photo EXIF/GPS and old revisions from the saved copy">
-        <input type="checkbox" id="clean-metadata-input" disabled /> Clean metadata
-      </label>
       <button id="btn-download-screenshots" disabled>Download screenshots</button>
     </div>
 
@@ -3180,7 +3174,6 @@
       // signed by PDFhero and optionally cleaned of metadata.
       btn.disabled = AppState.pdfBytes == null;
       btn.textContent = inked ? 'Save with annotations' : 'Save hero copy';
-      document.getElementById('clean-metadata-input').disabled = AppState.pdfBytes == null;
     }
 
     // ── About dialog ─────────────────────────────────────────────
@@ -4519,7 +4512,7 @@
     // ── Hero copy: branding and metadata cleaning ─────────────────
     //
     // Every saved file is a fresh rewrite by pdf-lib, signed in its Info
-    // dictionary as made by PDFhero. With "Clean metadata" ticked it is also
+    // dictionary as made by PDFhero, and always
     // stripped of what documents carry about their past: who wrote them, when,
     // with which tools, private application data, the camera and GPS details
     // inside embedded photos, and old revisions of objects left behind by
@@ -4796,8 +4789,8 @@
     /**
      * Save a hero copy: the document rewritten by PDFhero, with any strokes
      * embedded as vector paths, signed as made by PDFhero in Creator and
-     * Producer, and — with "Clean metadata" ticked — stripped of identifying
-     * metadata (see cleanMetadata()).
+     * Producer, and always stripped of identifying metadata (see
+     * cleanMetadata()).
      *
      * With no strokes it is still a full rewrite, which is what the button
      * does under its "Save hero copy" label.
@@ -4893,18 +4886,12 @@
           }
         }
 
-        const clean = document.getElementById('clean-metadata-input').checked;
-        if (clean) {
-          const report = await cleanMetadata(doc, {
-            title: AppState.originalFileName ?? 'document',
-            pdfx: AppState.meta?.pdfXLevel ?? null,
-          });
-          console.log('[PDFhero] metadata cleaned:', report);
-        } else {
-          doc.setCreator(heroBrand());
-          doc.setProducer(heroBrand());
-          doc.setModificationDate(new Date());
-        }
+        // A hero copy never carries the original's metadata.
+        const report = await cleanMetadata(doc, {
+          title: AppState.originalFileName ?? 'document',
+          pdfx: AppState.meta?.pdfXLevel ?? null,
+        });
+        console.log('[PDFhero] metadata cleaned:', report);
         const bytes    = await doc.save();
         const blob     = new Blob([bytes], { type: 'application/pdf' });
         const url      = URL.createObjectURL(blob);
@@ -4985,14 +4972,6 @@
     document.getElementById('btn-present').addEventListener('click', enterPresenterView);
     document.getElementById('btn-save').addEventListener('click', saveWithAnnotations);
 
-    // "Clean metadata" is a habit, not a per-file choice: remember it.
-    {
-      const cleanInput = document.getElementById('clean-metadata-input');
-      try { cleanInput.checked = localStorage.getItem('pdfhero.cleanMetadata') === '1'; } catch { /* private mode */ }
-      cleanInput.addEventListener('change', () => {
-        try { localStorage.setItem('pdfhero.cleanMetadata', cleanInput.checked ? '1' : '0'); } catch { /* ignore */ }
-      });
-    }
     document.getElementById('btn-download-screenshots').addEventListener('click', downloadScreenshots);
 
     // Show the current viewport size immediately (other fields stay empty until a file loads)

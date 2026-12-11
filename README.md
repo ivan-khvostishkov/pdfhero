@@ -72,8 +72,8 @@ nothing on the critical path that can drop the deck mid-sentence.
 
 - **Save hero copy** is available as soon as a document is open, ink or no
   ink: a fresh rewrite of the PDF, signed as made by PDFhero in its Creator and
-  Producer fields. Tick **Clean metadata** (remembered between visits) to also
-  strip the copy of what it says about its past: author, title, subject,
+  Producer fields. Every hero copy is also stripped of what the original said
+  about its past: author, title, subject,
   keywords and dates; the XMP packets at document, page and image level;
   private application data (`/PieceInfo`, where Illustrator and InDesign keep
   their own copies); EXIF, GPS and IPTC inside embedded JPEGs; and old object
