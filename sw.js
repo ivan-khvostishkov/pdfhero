@@ -1,17 +1,28 @@
-// PDFhero Service Worker — cache-first strategy
+// PDFhero Service Worker — cache-first, one cache per version
 //
 // APP_VERSION is the single source of truth for the application version.
 // The cache name is derived from it, index.html reads it back out of this
 // file (see appVersionPromise), and the release workflow names the
-// deployment bundle after it. Bump it here on every release — nowhere else.
-const APP_VERSION = '1.13.0';
+// deployment bundle after it. Bump it here on every commit — nowhere else.
+//
+// How a release reaches people who already have PDFhero: the browser checks
+// sw.js on every visit (it is served uncached), sees the new version, and
+// installs this worker, which fills a fresh cache. It then takes over at
+// once and deletes the old caches; the open page offers a reload.
+const APP_VERSION = '1.14.0';
 
 const CACHE_NAME = `pdfhero-v${APP_VERSION}`;
 
 const CACHED_URLS = [
+  './',
   './index.html',
   './manifest.json',
   './pdfcpu.wasm',
+  './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+  './icons/apple-touch-icon.png',
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs',
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs',
   'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js',
@@ -51,10 +62,18 @@ self.addEventListener('fetch', (event) => {
   // the release that first cached it.
   if (new URL(event.request.url).pathname.endsWith('/sw.js')) return;
 
+  // Opening the app — the start URL, a bookmark, a file handed over by the
+  // OS — is a navigation. Offline, any of them gets the cached app; query
+  // strings and the like must not make it miss.
+  const isNavigation = event.request.mode === 'navigate';
+
   event.respondWith(
-    caches.match(event.request).then((cached) => {
+    caches.match(event.request, { ignoreSearch: isNavigation }).then((cached) => {
       if (cached) {
         return cached;
+      }
+      if (isNavigation) {
+        return caches.match('./index.html').then((app) => app || fetch(event.request));
       }
 
       // Not in cache — fetch from network and cache for future use

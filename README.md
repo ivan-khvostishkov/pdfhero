@@ -7,8 +7,9 @@ it with a finger, a stylus or a mouse, captures what you drew as screenshots or
 back into the PDF itself, and tells you exactly what the document is made of —
 page geometry, PDF/X level, output intent, embedded ICC profiles.
 
-It is one `index.html` file. No build step, no accounts, no server: the document
-never leaves your machine. Install it once and it works on a plane.
+It is one `index.html` file (plus its icons). No build step, no accounts, no
+server: the document never leaves your machine. Install it once and it works
+on a plane.
 
 👉 [pdfhero@nosocial.net](mailto:pdfhero@nosocial.net)
 
@@ -161,9 +162,20 @@ you get the PDF onto disk.
 
 ### Offline and installable
 
-A service worker caches the app and its libraries, so PDFhero is a progressive
-web app: add it to your home screen or install it from the address bar, and it
-opens with no network at all. Useful, because conference Wi-Fi is not.
+PDFhero is a progressive web app. Install it from the address bar (Chrome,
+Edge) or add it to your home screen (Safari: Share → Add to Home Screen), and
+it runs in its own window with its own icon — **PH**, the NoSocial.Net family
+look it shares with Clark Nova's **CN**.
+
+- **Offline.** The service worker pre-caches the app, its icons and its
+  libraries, in a cache named after the version, so PDFhero opens with no
+  network at all. Useful, because conference Wi-Fi is not.
+- **Updates.** Each release has a new version, so the browser installs it in
+  the background; the open page then offers *Reload* (never in the middle of
+  a presentation) and the old cache is deleted.
+- **Open with PDFhero.** Installed in Chrome or Edge on the desktop, PDFhero
+  registers for `.pdf` files, so a PDF can be opened in it straight from the
+  file manager.
 
 ---
 
@@ -207,7 +219,7 @@ python -m http.server 8000   # then visit http://localhost:8000/index.html
 
 A server (rather than `file://`) is needed because the service worker, the
 PDF.js worker and `pdfcpu.wasm` all require a real origin. The deployable set
-is `index.html`, `manifest.json`, `sw.js`, `pdfcpu.wasm` and
+is `index.html`, `manifest.json`, `sw.js`, `pdfcpu.wasm`, `icons/` and
 `deploy/customHttp.yml`; the `dist` GitHub Actions workflow assembles exactly
 that into a zip you can hand straight to a static host.
 
@@ -225,8 +237,9 @@ Built on [PDF.js](https://mozilla.github.io/pdf.js/) for rendering,
 
 `APP_VERSION` in `sw.js` is the single source of truth: it names the cache, it
 is what the About dialog reports, and it names the release bundle. Bump it on
-every change to `index.html` — the app is served cache-first, so an unbumped
-change never reaches anyone who already has it installed.
+**every commit** — the app is served cache-first, so an unbumped change never
+reaches anyone who already has it installed. The `dist` workflow fails a push
+to `main` that contains a commit without a bump.
 
 ---
 

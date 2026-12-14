@@ -44,6 +44,35 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          # Full history, so every pushed commit can be compared with its parent.
+          fetch-depth: 0
+
+      - name: Check every pushed commit bumps APP_VERSION
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # The installed app only updates when the version changes (it names
+          # the service worker's cache), so a commit that leaves it alone
+          # never reaches anyone who already has PDFhero.
+          version_at() { git show "$1:sw.js" 2>/dev/null | sed -n "s/^const APP_VERSION = '\(.*\)';\$/\1/p"; }
+          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$AFTER~1..$AFTER"
+          else
+            range="$BEFORE..$AFTER"
+          fi
+          bad=0
+          for c in $(git rev-list --no-merges "$range"); do
+            now="$(version_at "$c")"; before="$(version_at "$c~1")"
+            if [ -n "$before" ] && [ "$now" = "$before" ]; then
+              echo "::error::$(git log -1 --format='%h %s' "$c") leaves APP_VERSION at $now. Bump it in sw.js on every commit."
+              bad=1
+            fi
+          done
+          exit $bad
 
       - name: Read APP_VERSION from sw.js
         id: version
@@ -63,15 +92,16 @@ jobs:
           mkdir -p dist
           cp index.html manifest.json sw.js pdfcpu.wasm dist/
           cp deploy/customHttp.yml dist/
-          # Optional: the app icon is an inline SVG data URI (in index.html
-          # and manifest.json), so there is no icons/ directory to ship —
-          # but one is picked up automatically if it is ever added.
-          if [ -d icons ]; then cp -r icons dist/; fi
+          # The app icons: favicon, install and home-screen icons. index.html,
+          # manifest.json and the service worker's pre-cache all point here.
+          cp -r icons dist/
 
       - name: Verify bundle
         run: |
           set -euo pipefail
-          for f in index.html manifest.json sw.js pdfcpu.wasm customHttp.yml; do
+          for f in index.html manifest.json sw.js pdfcpu.wasm customHttp.yml \
+                   icons/icon.svg icons/icon-192.png icons/icon-512.png \
+                   icons/icon-maskable-512.png icons/apple-touch-icon.png; do
             if [ ! -s "dist/$f" ]; then
               echo "::error::dist/$f is missing or empty"
               exit 1
