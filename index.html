@@ -1998,6 +1998,10 @@
 
       // UI
       cursorHideTimer: null,   // setTimeout handle
+      // Presenting without fullscreen because the browser refused it (no
+      // user gesture yet, e.g. a PDF opened from Windows Explorer): the
+      // first tap or key press asks again.
+      fullscreenPending: false,
       isPresenting: false,
       resumePage: 1,           // page number to resume from; updated on exit
       originalFileName: null,  // string | null — base name of selected file, without extension
@@ -3206,15 +3210,24 @@
      * @param {{ points: {x:number,y:number}[], color: string, lineWidth: number }} stroke
      */
     function drawStroke(ctx, stroke) {
-      const pts = stroke.points;
-      if (pts.length < 2) return;
+      if (stroke.points.length < 2) return;
+
+      // Points are in pixels of the canvas the stroke was drawn on. When the
+      // slide has been resized since (fullscreen, F11, a resized window) they
+      // are scaled to the canvas as it is now, so the ink stays on the words
+      // it was drawn over.
+      const fx = stroke.canvasWidth ? ctx.canvas.width / stroke.canvasWidth : 1;
+      const fy = stroke.canvasHeight ? ctx.canvas.height / stroke.canvasHeight : 1;
+      const pts = (fx === 1 && fy === 1)
+        ? stroke.points
+        : stroke.points.map((pt) => ({ x: pt.x * fx, y: pt.y * fy }));
 
       // Calculate scale factor for line width
       const canvasScale = annotationCanvas.width / parseFloat(annotationCanvas.style.width || annotationCanvas.width);
 
       ctx.save();
       ctx.strokeStyle = stroke.color;
-      ctx.lineWidth = (stroke.lineWidth || 3) * canvasScale; // Scale line width
+      ctx.lineWidth = (stroke.lineWidth || 3) * canvasScale * fx; // Scale line width
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.imageSmoothingEnabled = true;
@@ -4202,6 +4215,10 @@
             displayName: file.name,
             baseName: file.name.replace(/\.pdf$/i, ''),
           });
+          // A PDF double-clicked in the file manager is a PDF to present:
+          // go straight to the slides. Q or a double tap leads back to the
+          // panel as usual.
+          if (AppState.pdfJsDoc && !AppState.isPresenting) await enterPresenterView();
         } catch (err) {
           showError(`Could not open ${handle.name}: ${err.message ?? err}`);
         }
@@ -4389,10 +4406,19 @@
       // rendered at the fullscreen viewport size — rendering before the window
       // has actually resized would size page 1 to the small pre-fullscreen
       // window, leaving it not fitting the height until a re-render.
+      // Browsers only allow fullscreen in answer to a tap, click or key
+      // press. Opened from the file manager there has been none, so present
+      // in the window for now and go fullscreen on the first one.
+      AppState.fullscreenPending = false;
       try {
         await document.documentElement.requestFullscreen();
         await waitForViewportResize();
-      } catch { /* continue without fullscreen */ }
+      } catch {
+        if (!document.fullscreenElement) {
+          AppState.fullscreenPending = true;
+          showCaptureToast('Tap or press any key for full screen');
+        }
+      }
 
       // Show the starting page (now at the correct fullscreen dimensions).
       // Not awaited past the swap: showPage goes on to render the
@@ -4441,6 +4467,7 @@
     /** Exit presenter view, record resume page, return to landing. */
     function exitPresenterView() {
       AppState.isPresenting = false;
+      AppState.fullscreenPending = false;
       AppState.resumePage   = AppState.currentPage;
       document.getElementById('start-page-input').value = AppState.resumePage;
 
@@ -4460,6 +4487,33 @@
         document.exitFullscreen().catch(() => {});
       }
     }
+
+    // Presenting in a window (see fullscreenPending): the first tap, click
+    // or key press is the gesture fullscreen needs, and that is all it does —
+    // a stroke begun as the window resizes under it, or a page turned by the
+    // key meant to wake the screen, would both be surprises.
+    for (const type of ['pointerdown', 'keydown']) {
+      document.addEventListener(type, (e) => {
+        if (!AppState.isPresenting || !AppState.fullscreenPending) return;
+        AppState.fullscreenPending = false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        document.documentElement.requestFullscreen().catch(() => {});
+      }, { capture: true });
+    }
+
+    // While presenting, fit the slide to the window again when it changes
+    // size: going fullscreen late, F11, a resized or maximised app window, a
+    // tablet turned on its side. Buffers are keyed by window size, so this
+    // renders afresh; the old slide stays up until the new one is ready.
+    let presentResizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (!AppState.isPresenting) return;
+      clearTimeout(presentResizeTimer);
+      presentResizeTimer = setTimeout(() => {
+        if (AppState.isPresenting) showPage(AppState.currentPage);
+      }, 150);
+    });
 
     // Handle the user pressing Esc (native fullscreen exit)
     document.addEventListener('fullscreenchange', () => {
