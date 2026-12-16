@@ -502,6 +502,8 @@
       gap: 10px;
     }
 
+    #btn-about-help { margin-left: auto; }
+
     /* An anchor wearing the button styling: the base `button` rule cannot
        reach it, so repeat the geometry here. */
     #btn-donate {
@@ -752,6 +754,8 @@
            comes first in the markup, and Enter must not fire an off-site link
            the reader never aimed at. -->
       <button id="btn-about-close" autofocus>Close</button>
+      <!-- Bottom right: from About straight on to Help. -->
+      <button id="btn-about-help" class="dialog-close">Help</button>
     </div>
   </dialog>
 
@@ -3366,6 +3370,10 @@
 
     document.getElementById('btn-about').addEventListener('click', () => {
       document.getElementById('about-dialog').showModal();
+    });
+    document.getElementById('btn-about-help').addEventListener('click', () => {
+      document.getElementById('about-dialog').close();
+      document.getElementById('help-dialog').showModal();
     });
     document.getElementById('btn-about-close').addEventListener('click', () => {
       document.getElementById('about-dialog').close();
