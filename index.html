@@ -4358,21 +4358,24 @@
      * standard profiles, used exactly as published — PDFhero makes none of
      * its own:
      *
-     *  - CoatedFOGRA39.icc: the output intent, FOGRA39 (ISO 12647-2:2004),
-     *    the reference condition for offset printing on coated paper in
-     *    Europe. Acrobat or the RIP converts the document's colours to it.
+     *  - Coated_Fogra39L_VIGC_260.icc: the output intent, FOGRA39 (ISO
+     *    12647-2:2004, coated paper), the reference condition for offset
+     *    printing in Europe — VIGC's profile from the ICC Profile Registry,
+     *    free to use, embed and share (icc/README.md). Acrobat or the RIP
+     *    converts the document's colours to it.
      *
      * It is the only profile PDFhero adds. Images keep the profile they
      * came with, or stay without one: tagging them is the author's call,
      * and an untagged image is for Acrobat's preflight to report and the
      * author to fix at the source.
      */
-    const ICC_FILES = { output: 'CoatedFOGRA39.icc' };
+    const ICC_FILES = { output: 'Coated_Fogra39L_VIGC_260.icc' };
 
     /** The output intent, as PDF/X registers it. */
     const OUTPUT_INTENT = {
       OutputConditionIdentifier: 'FOGRA39',
-      OutputCondition: 'Offset printing, according to ISO 12647-2:2004/Amd 1, OFCOM, paper type 1 or 2 = coated art, 115 g/m2, tone value increase curves A (CMY) and B (K)',
+      // As the ICC Profile Registry defines the printing condition.
+      OutputCondition: 'Offset printing, according to ISO 12647-2:2004/Amd 1, paper type 1 or 2 = coated art, 115 g/m², tone value increase curves 40% CMY: 53% and 40% B (K): 56% B(K)',
       RegistryName: 'http://www.color.org',
     };
 
@@ -4454,7 +4457,7 @@
         OutputConditionIdentifier: PDFString.of(OUTPUT_INTENT.OutputConditionIdentifier),
         OutputCondition: PDFString.of(OUTPUT_INTENT.OutputCondition),
         RegistryName: PDFString.of(OUTPUT_INTENT.RegistryName),
-        Info: PDFString.of(info.name ?? 'Coated FOGRA39 (ISO 12647-2:2004)'),
+        Info: PDFString.of(info.name ?? ICC_FILES.output),
         DestOutputProfile: ref,
       });
       doc.catalog.set(PDFName.of('OutputIntents'), context.obj([intent]));

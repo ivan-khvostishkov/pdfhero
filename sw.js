@@ -9,7 +9,7 @@
 // sw.js on every visit (it is served uncached), sees the new version, and
 // installs this worker, which fills a fresh cache. It then takes over at
 // once and deletes the old caches; the open page offers a reload.
-const APP_VERSION = '1.18.1';
+const APP_VERSION = '1.19.0';
 
 const CACHE_NAME = `pdfhero-v${APP_VERSION}`;
 
@@ -31,7 +31,7 @@ const CACHED_URLS = [
 // The output intent's ICC profile (see index.html, ICC_FILES). Pre-cached
 // when present; a missing one must not stop the app installing.
 const OPTIONAL_URLS = [
-  './icc/CoatedFOGRA39.icc',
+  './icc/Coated_Fogra39L_VIGC_260.icc',
 ];
 
 // Install: pre-cache all known assets
