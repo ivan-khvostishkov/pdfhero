@@ -95,6 +95,9 @@ jobs:
           # The app icons: favicon, install and home-screen icons. index.html,
           # manifest.json and the service worker's pre-cache all point here.
           cp -r icons dist/
+          # Standard ICC profiles (output intent, sRGB) for PDFs built from
+          # images; without them those PDFs are not declared PDF/X-4.
+          if [ -d icc ]; then cp -r icc dist/; else echo "::warning::icc/ is missing: PDFs built from images will not be PDF/X-4"; fi
 
       - name: Verify bundle
         run: |

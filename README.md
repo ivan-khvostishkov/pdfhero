@@ -160,19 +160,26 @@ size. JPEG and PNG are embedded as-is; anything else your browser can decode
 present it, ink on it, and **Save** — which is also how you get the PDF onto
 disk.
 
-The result is **PDF/X-4**:
+The result is **PDF/X-4** for offset printing on coated paper:
 
+- **Output intent Coated FOGRA39** (ISO 12647-2:2004), embedded as PDF/X-4
+  requires. The images stay in their own colour spaces; Acrobat or the RIP
+  converts them to the printing condition — PDFhero converts nothing.
 - **Colour stays what it was.** An image's own ICC profile (JPEG, PNG, WebP,
   AVIF) goes into the PDF as its colour space, byte for byte, with its pixels
-  unconverted — a Display P3 photo stays Display P3. Images without a profile
-  stay untagged, read as sRGB like everywhere else.
-- **Output intent sRGB.** PDF/X requires an output (printer-class) profile,
-  which the usual sRGB profile is not, so PDFhero embeds an sRGB output
-  profile of its own: the same colours, checked with Little CMS to within one
-  level in 255 both ways.
+  unconverted — a Display P3 photo stays Display P3.
+- **RGB images without a profile** are given the standard sRGB profile, pixels
+  untouched: sRGB is what browsers already take them to mean, and under a CMYK
+  output intent PDF/X needs it said. Grey and CMYK images without a profile
+  are left as they are (they mean the printing condition's own black and
+  CMYK).
 - **The rest of PDF/X-4:** PDF 1.6 header, PDF/X-4 identification in Info and
   XMP, TrimBox on every page, a document ID, Trapped, and Info and XMP dates
   that agree.
+
+The profiles are standard files in [`icc/`](icc/), used as published —
+PDFhero generates none. Without them, PDFs built from images are not declared
+PDF/X-4.
 
 Saving any document that declares PDF/X keeps it that way: the cleaned copy
 keeps its output intent and conformance, and gets whatever of the above it
@@ -240,7 +247,7 @@ python -m http.server 8000   # then visit http://localhost:8000/index.html
 
 A server (rather than `file://`) is needed because the service worker, the
 PDF.js worker and `pdfcpu.wasm` all require a real origin. The deployable set
-is `index.html`, `manifest.json`, `sw.js`, `pdfcpu.wasm`, `icons/` and
+is `index.html`, `manifest.json`, `sw.js`, `pdfcpu.wasm`, `icons/`, `icc/` and
 `deploy/customHttp.yml`; the `dist` GitHub Actions workflow assembles exactly
 that into a zip you can hand straight to a static host.
 

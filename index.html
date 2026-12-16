@@ -4357,135 +4357,50 @@
       return null;
     }
 
-    /** @type {Uint8Array|null} */
-    let srgbOutputProfileBytes = null;
+    /**
+     * The ICC profiles PDFhero ships, in icc/ next to the app. They are
+     * standard profiles, used exactly as published — PDFhero makes none of
+     * its own:
+     *
+     *  - CoatedFOGRA39.icc: the output intent, Coated FOGRA39 (ISO
+     *    12647-2:2004), the reference condition for offset printing on
+     *    coated paper in Europe. Acrobat or the RIP converts the document's
+     *    colours to it.
+     *  - sRGB.icc: the sRGB IEC61966-2.1 profile, given to RGB images that
+     *    carry no profile of their own (and to PNGs whose sRGB chunk names
+     *    it without embedding it). Their pixels are left as they are: sRGB is
+     *    what every browser already assumes they mean, and PDF/X needs it
+     *    said, since a CMYK output intent gives bare RGB no meaning.
+     */
+    const ICC_FILES = { output: 'CoatedFOGRA39.icc', srgb: 'sRGB.icc' };
+
+    /** The output intent, as PDF/X registers it. */
+    const OUTPUT_INTENT = {
+      OutputConditionIdentifier: 'FOGRA39',
+      OutputCondition: 'Offset printing, according to ISO 12647-2:2004/Amd 1, OFCOM, paper type 1 or 2 = coated art, 115 g/m2, tone value increase curves A (CMY) and B (K)',
+      RegistryName: 'http://www.color.org',
+    };
+
+    /** @type {Map<string, Promise<Uint8Array|null>>} */
+    const iccFileCache = new Map();
 
     /**
-     * An ICC v2 *output* (printer-class) profile with sRGB's colours, for the
-     * PDF/X-4 output intent and for images that declare sRGB without
-     * embedding a profile.
-     *
-     * PDF/X requires the output intent's profile to be an output profile;
-     * the familiar sRGB profile is a display profile, which preflight
-     * rejects. This one describes the same colour space with lookup tables:
-     * AToB (RGB → XYZ) linearises each channel with the sRGB curve and maps
-     * it through the sRGB primaries (D50-adapted) in a 2-point grid, which
-     * reproduces a linear map exactly; BToA (XYZ → RGB) inverts the
-     * primaries with the lut's own matrix and re-applies the curve. Both
-     * directions are sRGB.
-     *
-     * @returns {Uint8Array}
+     * Load one of the shipped ICC profiles (cached by the service worker
+     * after the first use, so it works offline from then on).
+     * @param {string} name  File name in icc/
+     * @returns {Promise<Uint8Array|null>}  null when it is not there
      */
-    function srgbOutputProfile() {
-      if (srgbOutputProfileBytes) return srgbOutputProfileBytes;
-      const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-      const enc = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
-      // sRGB primaries, Bradford-adapted to the D50 PCS (ICC's sRGB values).
-      const M = [[0.4360747, 0.3850649, 0.1430804],
-                 [0.2225045, 0.7168786, 0.0606169],
-                 [0.0139322, 0.0971045, 0.7141733]];
-      const det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1])
-                - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
-                + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
-      const Mi = [
-        [(M[1][1] * M[2][2] - M[1][2] * M[2][1]) / det, (M[0][2] * M[2][1] - M[0][1] * M[2][2]) / det, (M[0][1] * M[1][2] - M[0][2] * M[1][1]) / det],
-        [(M[1][2] * M[2][0] - M[1][0] * M[2][2]) / det, (M[0][0] * M[2][2] - M[0][2] * M[2][0]) / det, (M[0][2] * M[1][0] - M[0][0] * M[1][2]) / det],
-        [(M[1][0] * M[2][1] - M[1][1] * M[2][0]) / det, (M[0][1] * M[2][0] - M[0][0] * M[2][1]) / det, (M[0][0] * M[1][1] - M[0][1] * M[1][0]) / det],
-      ];
-      const clamp16 = (x) => Math.max(0, Math.min(65535, Math.round(x)));
-      const table = (n, f) => Array.from({ length: n }, (_, i) => clamp16(f(i / (n - 1)) * 65535));
-      const ascii = (s) => Array.from(s, (c) => c.charCodeAt(0));
-
-      /** lut16Type ('mft2'); the matrix applies only when the input is XYZ. */
-      const lut16 = (inCh, outCh, grid, inT, clut, outT, matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1]) => {
-        const n = inT[0].length, m = outT[0].length;
-        const b = new Uint8Array(52 + 2 * (inCh * n + clut.length + outCh * m));
-        const dv = new DataView(b.buffer);
-        b.set(ascii('mft2'));
-        b[8] = inCh; b[9] = outCh; b[10] = grid;
-        matrix.forEach((v, i) => dv.setInt32(12 + 4 * i, Math.round(v * 65536)));
-        dv.setUint16(48, n); dv.setUint16(50, m);
-        let o = 52;
-        for (const v of [...inT.flat(), ...clut, ...outT.flat()]) { dv.setUint16(o, clamp16(v)); o += 2; }
-        return b;
-      };
-
-      // AToB: RGB → XYZ. Input curves linearise; a 2-point grid holds the
-      // primaries' matrix (PCS XYZ in lut16 is u1Fixed15: 1.0 = 32768).
-      const a2bClut = [];
-      for (const r of [0, 1]) for (const g of [0, 1]) for (const b of [0, 1]) {
-        for (const row of M) a2bClut.push((row[0] * r + row[1] * g + row[2] * b) * 32768);
+    function loadIccFile(name) {
+      if (!iccFileCache.has(name)) {
+        iccFileCache.set(name, fetch(`./icc/${name}`)
+          .then((res) => (res.ok ? res.arrayBuffer() : null))
+          .then((buf) => {
+            const bytes = buf ? new Uint8Array(buf) : null;
+            return bytes && parseIccProfile(bytes) ? bytes : null;
+          })
+          .catch(() => null));
       }
-      const a2b = lut16(3, 3, 2,
-        [0, 1, 2].map(() => table(256, lin)),
-        a2bClut,
-        [0, 1, 2].map(() => [0, 65535]));
-
-      // BToA: XYZ → RGB. The lut's matrix (used for XYZ input) inverts the
-      // primaries exactly; the input curves take linear 0…1 (the PCS
-      // encoding reaches 2.0) across the grid, clipping only colours that
-      // are out of gamut; an identity grid; output curves apply the sRGB
-      // curve.
-      const b2aClut = [];
-      for (const r of [0, 1]) for (const g of [0, 1]) for (const b of [0, 1]) b2aClut.push(r * 65535, g * 65535, b * 65535);
-      const b2a = lut16(3, 3, 2,
-        [0, 1, 2].map(() => table(4096, (t) => Math.min(1, t * 65535 / 32768))),
-        b2aClut,
-        [0, 1, 2].map(() => table(4096, enc)),
-        Mi.flat());
-
-      // Gamut tag: required for output profiles; everything reads as in gamut.
-      const gamt = lut16(3, 1, 2, [0, 1, 2].map(() => [0, 65535]), new Array(8).fill(0), [[0, 65535]]);
-
-      const textDesc = (s) => {
-        const t = ascii(s + '\0');
-        const b = new Uint8Array(12 + t.length + 8 + 3 + 67);
-        b.set(ascii('desc'));
-        new DataView(b.buffer).setUint32(8, t.length);
-        b.set(t, 12);
-        return b;
-      };
-      const text = (s) => { const b = new Uint8Array(8 + s.length + 1); b.set(ascii('text')); b.set(ascii(s), 8); return b; };
-      const xyz = (x, y, z) => {
-        const b = new Uint8Array(20); const dv = new DataView(b.buffer);
-        b.set(ascii('XYZ '));
-        [x, y, z].forEach((v, i) => dv.setInt32(8 + 4 * i, Math.round(v * 65536)));
-        return b;
-      };
-
-      const desc = textDesc('sRGB IEC61966-2.1 (output profile)');
-      const cprt = text('No copyright, use freely. Made by PDFhero, NoSocial.Net');
-      const wtpt = xyz(0.9642, 1.0, 0.8249);
-      // Tags that share data point at the same bytes.
-      const tags = [['desc', desc], ['cprt', cprt], ['wtpt', wtpt],
-                    ['A2B0', a2b], ['A2B1', a2b], ['A2B2', a2b],
-                    ['B2A0', b2a], ['B2A1', b2a], ['B2A2', b2a], ['gamt', gamt]];
-      const unique = [...new Set(tags.map(([, d]) => d))];
-      const pad4 = (n) => (n + 3) & ~3;
-      let offset = 128 + 4 + 12 * tags.length;
-      const offsets = new Map();
-      for (const d of unique) { offsets.set(d, offset); offset = pad4(offset + d.length); }
-
-      const out = new Uint8Array(offset);
-      const dv = new DataView(out.buffer);
-      dv.setUint32(0, offset);                       // profile size
-      dv.setUint32(8, 0x02100000);                   // version 2.1
-      out.set(ascii('prtr'), 12);                    // output device class
-      out.set(ascii('RGB '), 16);
-      out.set(ascii('XYZ '), 20);
-      const now = new Date();
-      [now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate(),
-       now.getUTCHours(), now.getUTCMinutes(), now.getUTCSeconds()].forEach((v, i) => dv.setUint16(24 + 2 * i, v));
-      out.set(ascii('acsp'), 36);
-      [0.9642, 1.0, 0.8249].forEach((v, i) => dv.setInt32(68 + 4 * i, Math.round(v * 65536)));  // D50
-      dv.setUint32(128, tags.length);
-      tags.forEach(([sig, d], i) => {
-        out.set(ascii(sig), 132 + 12 * i);
-        dv.setUint32(136 + 12 * i, offsets.get(d));
-        dv.setUint32(140 + 12 * i, d.length);
-      });
-      for (const d of unique) out.set(d, offsets.get(d));
-      return (srgbOutputProfileBytes = out);
+      return iccFileCache.get(name);
     }
 
     /**
@@ -4525,23 +4440,27 @@
     }
 
     /**
-     * Declare a document PDF/X-4 against sRGB: the output intent with the
-     * sRGB output profile, TrimBox on every page that lacks one. The rest of
-     * the identification (Info, XMP, Trapped, ID, version) is written by
-     * cleanMetadata(), which every save runs.
+     * Declare the document's output intent: the printing condition its
+     * colours are meant for, with the profile embedded, as PDF/X-4 requires.
+     * The rest of the identification (Info, XMP, Trapped, ID, TrimBox) is
+     * written by cleanMetadata(), which every save runs.
      * @param {PDFDocument} doc
+     * @param {Uint8Array} profile  The output intent's ICC profile
      */
-    function addSrgbOutputIntent(doc) {
+    function addOutputIntent(doc, profile) {
       const { PDFName, PDFString } = PDFLib;
       const context = doc.context;
-      const profile = context.register(context.flateStream(srgbOutputProfile(), { N: 3 }));
+      const info = parseIccProfile(profile);
+      const n = { GRAY: 1, RGB: 3, CMYK: 4 }[info.space] ?? 4;
+      const ref = context.register(context.flateStream(profile, { N: n }));
       const intent = context.obj({
         Type: 'OutputIntent',
         S: 'GTS_PDFX',
-        OutputConditionIdentifier: PDFString.of('sRGB IEC61966-2.1'),
-        RegistryName: PDFString.of('http://www.color.org'),
-        Info: PDFString.of('sRGB IEC61966-2.1'),
-        DestOutputProfile: profile,
+        OutputConditionIdentifier: PDFString.of(OUTPUT_INTENT.OutputConditionIdentifier),
+        OutputCondition: PDFString.of(OUTPUT_INTENT.OutputCondition),
+        RegistryName: PDFString.of(OUTPUT_INTENT.RegistryName),
+        Info: PDFString.of(info.name ?? 'Coated FOGRA39 (ISO 12647-2:2004)'),
+        DestOutputProfile: ref,
       });
       doc.catalog.set(PDFName.of('OutputIntents'), context.obj([intent]));
     }
@@ -4619,6 +4538,11 @@
       const doc = await PDFDocument.create();
       const skipped = [];
       const profiles = new Map();
+      const [outputProfile, srgbProfile] = await Promise.all([
+        loadIccFile(ICC_FILES.output), loadIccFile(ICC_FILES.srgb)]);
+      // RGB images left without a profile because sRGB.icc is missing: those
+      // would make a PDF/X claim false.
+      let untaggedRgb = 0;
 
       for (const file of files) {
         try {
@@ -4627,15 +4551,12 @@
           const isPng  = /^image\/png$/i.test(file.type)   || /\.png$/i.test(file.name);
           // The image's own profile, kept with its pixels (see above).
           const found = await extractIccProfile(bytes);
-          const icc = found === 'srgb' ? srgbOutputProfile() : found;
+          const icc = found === 'srgb' ? srgbProfile : found;
 
           let image = null;
           try {
             if (isJpeg)     image = await doc.embedJpg(bytes);
             else if (isPng) image = await doc.embedPng(bytes);
-            // Untagged CMYK has no meaning under an RGB output intent, and
-            // PDF/X forbids it: let the browser turn it into RGB instead.
-            if (image && !icc && image.embedder?.colorSpace === 'DeviceCMYK') image = null;
           } catch (err) {
             // Variants pdf-lib cannot read directly — interlaced or 16-bit
             // PNG — still decode in the browser, so re-encode instead of
@@ -4644,7 +4565,12 @@
           }
           const rgbIcc = icc && parseIccProfile(icc)?.space === 'RGB';
           if (image === null) image = await doc.embedPng(await transcodeToPng(file, !!rgbIcc));
-          if (icc) await attachIccProfile(doc, image, icc, profiles);
+          let tagged = icc ? await attachIccProfile(doc, image, icc, profiles) : false;
+          if (!tagged && image.embedder?.colorSpace === 'DeviceRGB') {
+            // No profile of its own: say it is sRGB (pixels unchanged).
+            if (srgbProfile) tagged = await attachIccProfile(doc, image, srgbProfile, profiles);
+            if (!tagged) untaggedRgb++;
+          }
 
           // Pixels → points at IMAGE_DPI, then shrink further if the longest
           // side would exceed the cap.
@@ -4662,12 +4588,14 @@
         }
       }
 
-      // PDF/X-4 against sRGB, identified and with metadata in order — the
-      // same finishing a saved hero copy gets.
-      addSrgbOutputIntent(doc);
+      // PDF/X-4 for Coated FOGRA39 — only when it is true: the output
+      // profile is there, and no RGB image was left without a profile.
+      const pdfx = outputProfile && untaggedRgb === 0;
+      if (pdfx) addOutputIntent(doc, outputProfile);
+      else console.warn(`[PDFhero] not PDF/X-4: ${!outputProfile ? `icc/${ICC_FILES.output} is missing` : `icc/${ICC_FILES.srgb} is missing, ${untaggedRgb} RGB image(s) untagged`}`);
       const finished = await cleanMetadata(doc, {
         title: files.length === 1 ? files[0].name : `${files.length} images`,
-        pdfx: 'PDF/X-4',
+        pdfx: pdfx ? 'PDF/X-4' : null,
       });
 
       return {
