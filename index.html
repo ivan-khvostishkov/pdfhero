@@ -667,8 +667,8 @@
     <!-- Present controls: the action and the page it starts on; on the
          right, the screenshot stack's resolution and its download. -->
     <div id="present-controls">
-      <button id="btn-present" disabled aria-keyshortcuts="P"
-              title="Present as a hero (P)"><u class="hotkey">P</u>resent as a hero</button>
+      <button id="btn-present" aria-keyshortcuts="P"
+              title="Present as a hero (P) — with nothing open, a blank A4 page to draw on"><u class="hotkey">P</u>resent as a hero</button>
       <label for="start-page-input">Start page:</label>
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
       <select id="screenshot-dpi" aria-label="Screenshot resolution"
@@ -4201,13 +4201,39 @@
 
       } catch (err) {
         showError(`Failed to load PDF: ${err.message ?? err}`);
-        document.getElementById('btn-present').disabled = true;
+        // Nothing usable is open now; Present offers the blank page again.
+        AppState.pdfJsDoc = null;
+        document.getElementById('btn-present').disabled = false;
         for (const id of ['meta-orientation', 'meta-ocr', 'meta-redaction']) {
           const el = document.getElementById(id);
           el.textContent = 'N/A';
           el.className = '';
         }
       }
+    }
+
+    /**
+     * Open a blank page to draw on — what Present does with nothing open:
+     * a whiteboard. One A4 page, turned to match the screen (landscape on a
+     * landscape screen, portrait on a portrait one), so the slide fills it
+     * the same way and a 300 dpi screenshot is A4 at print resolution
+     * (3508 × 2480 or 2480 × 3508 px). Save turns the drawing into a
+     * one-page PDF.
+     * @returns {Promise<void>}
+     */
+    async function openBlankPage() {
+      const { PDFDocument, PageSizes } = PDFLib;
+      const landscape = window.innerWidth > window.innerHeight;
+      const [shortSide, longSide] = PageSizes.A4;        // 595.28 × 841.89 pt
+      const doc = await PDFDocument.create();
+      doc.addPage(landscape ? [longSide, shortSide] : [shortSide, longSide]);
+      const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const title = `Whiteboard ${stamp}`;
+      await cleanMetadata(doc, { title, pdfx: null });
+      await openDocument(await doc.save({ useObjectStreams: false }), {
+        displayName: `Whiteboard — A4 ${landscape ? 'landscape' : 'portrait'}`,
+        baseName: `whiteboard-${stamp.replace(/[ :]/g, '-')}`,
+      });
     }
 
     document.getElementById('file-input').addEventListener('change', async (e) => {
@@ -4734,6 +4760,8 @@
 
     /** Enter full-screen presenter view starting at the chosen page. */
     async function enterPresenterView() {
+      // Nothing open: present a blank page to draw on (see openBlankPage).
+      if (!AppState.pdfJsDoc) await openBlankPage();
       if (!AppState.pdfJsDoc) return;
 
       const raw = parseInt(document.getElementById('start-page-input').value, 10);

@@ -182,6 +182,13 @@ Saving any document that declares PDF/X keeps its output intent and
 identification, and adds whatever of the structure above it lacks. A document
 that does not declare PDF/X is not made to.
 
+### Whiteboard
+
+With nothing open, **Present as a hero** (or `P`) starts on a blank A4 page —
+landscape on a landscape screen, portrait on a portrait one — to draw on.
+**Save** turns the drawing into a one-page PDF; a screenshot at 300 dpi is A4
+at print resolution (3508 × 2480 px, or 2480 × 3508).
+
 ### Offline and installable
 
 PDFhero is a progressive web app. Install it from the address bar (Chrome,
