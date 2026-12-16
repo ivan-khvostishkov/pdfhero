@@ -174,10 +174,10 @@ look it shares with Clark Nova's **CN**.
   the background; the open page then offers *Reload* (never in the middle of
   a presentation) and the old cache is deleted.
 - **Open with PDFhero.** Installed in Chrome or Edge on the desktop, PDFhero
-  registers for `.pdf` files. Make it the default for PDFs and a double-click
-  goes straight to the slides: the presentation starts in the app window, and
-  the first tap or key press takes it full screen (browsers only allow full
-  screen in answer to one, so that press does nothing else).
+  registers for PDFs and for the images it can turn into one (JPEG, PNG, WebP,
+  GIF, BMP, AVIF). Make it the default and a double-click opens the file on
+  the main screen, metadata and all; several images opened together become
+  one PDF, a page each, as with **Choose images**. Press **P** to present.
 
 ---
 

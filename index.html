@@ -300,6 +300,13 @@
       color: #e94560;
     }
 
+    /* The letter that presents from the keyboard, marked the way menus mark
+       their access keys. */
+    #btn-present .hotkey {
+      text-decoration-thickness: 2px;
+      text-underline-offset: 3px;
+    }
+
     #btn-present:not(:disabled):hover {
       background: #e94560;
       color: #fff;
@@ -486,6 +493,9 @@
        #btn-donate below and paint its label accent-on-accent. */
     #about-dialog .about-contact a { color: #e94560; }
 
+    /* The name links to the source on GitHub. */
+    #about-title a { color: #e94560; font-weight: 600; }
+
     #about-actions {
       display: flex;
       align-items: center;
@@ -655,7 +665,8 @@
     <!-- Present controls: the action and the page it starts on; on the
          right, the screenshot stack's resolution and its download. -->
     <div id="present-controls">
-      <button id="btn-present" disabled>Present as a hero</button>
+      <button id="btn-present" disabled aria-keyshortcuts="P"
+              title="Present as a hero (P)"><u class="hotkey">P</u>resent as a hero</button>
       <label for="start-page-input">Start page:</label>
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
       <select id="screenshot-dpi" aria-label="Screenshot resolution"
@@ -716,7 +727,9 @@
 
   <dialog id="about-dialog" aria-labelledby="about-title">
     <p id="about-title">
-      PDFhero by NoSocial.Net and Ivan Khvostishkov, copyright 2026+.<br>
+      <a href="https://github.com/ivan-khvostishkov/pdfhero" target="_blank"
+         rel="noopener noreferrer" title="PDFhero on GitHub">PDFhero</a>
+      by NoSocial.Net and Ivan Khvostishkov, copyright 2026+.<br>
       Created together with Kiro and Claude, inspired by Adobe and PowerPoint.<br>
       <span id="about-version"></span>
     </p>
@@ -4202,25 +4215,33 @@
       });
     });
 
-    // Installed as an app, PDFhero is registered for .pdf files (the
+    // Installed as an app, PDFhero is registered for PDFs and images (the
     // manifest's file_handlers), so "Open with → PDFhero" in the file
     // manager lands here. Chromium browsers on the desktop only.
+    //
+    // Either way the main screen comes first, as for a file chosen here:
+    // what the document is made of is worth a look before going on stage,
+    // and P presents.
     if ('launchQueue' in window) {
       window.launchQueue.setConsumer(async (params) => {
-        const handle = params.files?.[0];
-        if (!handle) return;
+        const handles = params.files ?? [];
+        if (handles.length === 0) return;
         try {
-          const file = await handle.getFile();
-          await openDocument(new Uint8Array(await file.arrayBuffer()), {
-            displayName: file.name,
-            baseName: file.name.replace(/\.pdf$/i, ''),
-          });
-          // A PDF double-clicked in the file manager is a PDF to present:
-          // go straight to the slides. Q or a double tap leads back to the
-          // panel as usual.
-          if (AppState.pdfJsDoc && !AppState.isPresenting) await enterPresenterView();
+          const files = await Promise.all(handles.map((h) => h.getFile()));
+          const isPdf = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+          const pdf = files.find(isPdf);
+          if (pdf) {
+            // One document at a time: a PDF among the files wins.
+            await openDocument(new Uint8Array(await pdf.arrayBuffer()), {
+              displayName: pdf.name,
+              baseName: pdf.name.replace(/\.pdf$/i, ''),
+            });
+          } else {
+            // Images, one or many selected together: one PDF, a page each.
+            await openImages(files);
+          }
         } catch (err) {
-          showError(`Could not open ${handle.name}: ${err.message ?? err}`);
+          showError(`Could not open ${handles.map((h) => h.name).join(', ')}: ${err.message ?? err}`);
         }
       });
     }
@@ -4332,7 +4353,17 @@
       // Clear the input so re-picking the same images fires change again.
       e.target.value = '';
       if (files.length === 0) return;
+      await openImages(files);
+    });
 
+    /**
+     * Build a PDF out of images, one page each, and open it — what "Choose
+     * images" does, and what opening images from the file manager does.
+     * The document then waits on the main screen to be presented or saved.
+     * @param {File[]} files
+     * @returns {Promise<void>}
+     */
+    async function openImages(files) {
       const label = document.getElementById('btn-choose-images');
       const labelText = label.textContent;
       label.classList.add('busy');
@@ -4362,7 +4393,7 @@
         label.classList.remove('busy');
         label.textContent = labelText;
       }
-    });
+    }
 
     // ── PresenterModule — view lifecycle ─────────────────────────
 
@@ -4556,7 +4587,13 @@
     document.addEventListener('keydown', (event) => {
       // When NOT presenting: P enters the presenter view (unless typing in a field).
       if (!AppState.isPresenting) {
-        const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName);
+        // Only fields that take text keep P for themselves. After choosing a
+        // file, focus rests on the hidden file input behind "Choose PDF
+        // file"; counting that as typing made P do nothing until the page
+        // was clicked.
+        const t = event.target;
+        const typing = t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' ||
+          (t.tagName === 'INPUT' && !['file', 'checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color'].includes(t.type));
         // Nor from under an open dialog: Help lists P, and reading about it
         // should not set it off.
         const dialogOpen = document.querySelector('dialog[open]') !== null;
