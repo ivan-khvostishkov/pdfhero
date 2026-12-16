@@ -160,31 +160,27 @@ size. JPEG and PNG are embedded as-is; anything else your browser can decode
 present it, ink on it, and **Save** — which is also how you get the PDF onto
 disk.
 
-The result is **PDF/X-4** for offset printing on coated paper:
+The result is **prepared for PDF/X-4**, for offset printing on coated paper.
+PDFhero does what it can to the file's structure; whether it conforms is for
+Acrobat's preflight to say and for you to decide:
 
-- **Output intent Coated FOGRA39** (ISO 12647-2:2004), embedded as PDF/X-4
-  requires. The images stay in their own colour spaces; Acrobat or the RIP
-  converts them to the printing condition — PDFhero converts nothing.
-- **Colour stays what it was.** An image's own ICC profile (JPEG, PNG, WebP,
-  AVIF) goes into the PDF as its colour space, byte for byte, with its pixels
-  unconverted — a Display P3 photo stays Display P3.
-- **RGB images without a profile** are given the standard sRGB profile, pixels
-  untouched: sRGB is what browsers already take them to mean, and under a CMYK
-  output intent PDF/X needs it said. Grey and CMYK images without a profile
-  are left as they are (they mean the printing condition's own black and
-  CMYK).
+- **Output intent FOGRA39** (ISO 12647-2:2004, coated), its profile embedded
+  as PDF/X-4 requires. It is the only profile PDFhero adds, from a standard
+  file in [`icc/`](icc/) used as published.
+- **Colour is untouched.** An image's own ICC profile (JPEG, PNG, WebP, AVIF)
+  goes into the PDF as its colour space, byte for byte, with its pixels
+  unconverted. An image without a profile goes in exactly as it is — if
+  preflight objects, re-export it tagged.
 - **The rest of PDF/X-4:** PDF 1.6 header, PDF/X-4 identification in Info and
   XMP, TrimBox on every page, a document ID, Trapped, and Info and XMP dates
   that agree.
 
-The profiles are standard files in [`icc/`](icc/), used as published —
-PDFhero generates none. Without them, PDFs built from images are not declared
-PDF/X-4.
+Acrobat or the RIP converts the colours to the printing condition; PDFhero
+converts nothing.
 
-Saving any document that declares PDF/X keeps it that way: the cleaned copy
-keeps its output intent and conformance, and gets whatever of the above it
-lacks. A document that does not declare PDF/X is not made to claim it —
-PDFhero cannot vouch for content it did not create (fonts, colour spaces).
+Saving any document that declares PDF/X keeps its output intent and
+identification, and adds whatever of the structure above it lacks. A document
+that does not declare PDF/X is not made to.
 
 ### Offline and installable
 

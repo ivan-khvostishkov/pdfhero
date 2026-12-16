@@ -1,13 +1,16 @@
 # ICC profiles
 
-Standard profiles PDFhero embeds in PDFs it builds from images. They are
-used exactly as published; PDFhero does not generate profiles.
+The output intent PDFhero embeds in PDFs it builds from images. It is the
+only profile PDFhero adds: images keep the profile they came with, or stay
+without one. The file is used exactly as published; PDFhero does not
+generate or modify profiles.
 
 | File | Profile | Used for |
 |---|---|---|
-| `CoatedFOGRA39.icc` | Coated FOGRA39 (ISO 12647-2:2004) | PDF/X-4 output intent |
-| `sRGB.icc` | sRGB IEC61966-2.1 | RGB images without a profile of their own |
+| `CoatedFOGRA39.icc` | a FOGRA39 (ISO 12647-2:2004, coated) profile | PDF/X-4 output intent |
 
-Without both files, PDFs built from images are not declared PDF/X-4.
-Each file's licence must allow redistribution, since every built PDF
-carries it; record the source and licence of each file here.
+Its licence must allow redistribution, since every built PDF carries it.
+Record the file's source and licence here when adding it.
+
+Without it, PDFs built from images get no output intent and are not
+prepared for PDF/X.

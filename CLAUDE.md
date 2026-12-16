@@ -9,7 +9,9 @@
 - The app is `index.html` plus `sw.js`, `manifest.json`, `pdfcpu.wasm`,
   `icons/` and `icc/`. New files the app loads must be added to `CACHED_URLS` in `sw.js`
   and to the bundle in `.github/workflows/dist.yml`.
-- Never generate or modify ICC profiles: `icc/` holds standard profiles,
-  used as published (see `icc/README.md`).
+- Never generate or modify ICC profiles, and never tag, convert or alter
+  image colours. The only profile PDFhero adds is the output intent from
+  `icc/`, used as published (see `icc/README.md`). Do not claim PDF/X
+  compliance: PDFhero prepares files; Acrobat's preflight and the user decide.
 - Icons are rendered from `icons/icon.svg` and `icons/icon-maskable.svg`;
   regenerate the PNGs when either changes.

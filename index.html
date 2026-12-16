@@ -4277,20 +4277,18 @@
     // (200, 30, 40) is one red in sRGB and a more saturated one in Display
     // P3. Dropping the profile silently reinterprets the image, so PDFhero
     // keeps it: the pixels go into the PDF unchanged and the profile becomes
-    // their /ICCBased colour space. An image without a profile is left as it
-    // is, DeviceRGB — which, under the sRGB output intent below, means sRGB,
-    // the same assumption every browser makes about it.
+    // their /ICCBased colour space. An image without a profile is left
+    // exactly as it is.
 
     /**
      * The ICC profile embedded in an image file, if any.
      *
      * JPEG: APP2 "ICC_PROFILE" segments, reassembled in sequence order.
-     * PNG: the iCCP chunk (zlib), or an sRGB chunk, which names sRGB without
-     * carrying a profile. WebP: the ICCP chunk. AVIF/HEIF: a colr box of type
-     * prof or rICC.
+     * PNG: the iCCP chunk (zlib); an sRGB chunk carries no profile and is not
+     * one. WebP: the ICCP chunk. AVIF/HEIF: a colr box of type prof or rICC.
      *
      * @param {Uint8Array} bytes
-     * @returns {Promise<Uint8Array|'srgb'|null>}
+     * @returns {Promise<Uint8Array|null>}
      */
     async function extractIccProfile(bytes) {
       const valid = (icc) => (icc && parseIccProfile(icc) ? icc : null);
@@ -4318,7 +4316,6 @@
         }
         if (ascii(1, 3) === 'PNG') {                                      // PNG
           let at = 8;
-          let srgb = false;
           while (at + 8 <= bytes.length) {
             const len = ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0;
             const type = ascii(at + 4, 4);
@@ -4327,11 +4324,10 @@
               const nul = data.indexOf(0);                 // profile name, then method byte
               return valid(await inflate(data.subarray(nul + 2)));
             }
-            if (type === 'sRGB') srgb = true;
             if (type === 'IDAT' || type === 'IEND') break;
             at += 12 + len;
           }
-          return srgb ? 'srgb' : null;
+          return null;
         }
         if (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') {           // WebP
           let at = 12;
@@ -4362,17 +4358,16 @@
      * standard profiles, used exactly as published — PDFhero makes none of
      * its own:
      *
-     *  - CoatedFOGRA39.icc: the output intent, Coated FOGRA39 (ISO
-     *    12647-2:2004), the reference condition for offset printing on
-     *    coated paper in Europe. Acrobat or the RIP converts the document's
-     *    colours to it.
-     *  - sRGB.icc: the sRGB IEC61966-2.1 profile, given to RGB images that
-     *    carry no profile of their own (and to PNGs whose sRGB chunk names
-     *    it without embedding it). Their pixels are left as they are: sRGB is
-     *    what every browser already assumes they mean, and PDF/X needs it
-     *    said, since a CMYK output intent gives bare RGB no meaning.
+     *  - CoatedFOGRA39.icc: the output intent, FOGRA39 (ISO 12647-2:2004),
+     *    the reference condition for offset printing on coated paper in
+     *    Europe. Acrobat or the RIP converts the document's colours to it.
+     *
+     * It is the only profile PDFhero adds. Images keep the profile they
+     * came with, or stay without one: tagging them is the author's call,
+     * and an untagged image is for Acrobat's preflight to report and the
+     * author to fix at the source.
      */
-    const ICC_FILES = { output: 'CoatedFOGRA39.icc', srgb: 'sRGB.icc' };
+    const ICC_FILES = { output: 'CoatedFOGRA39.icc' };
 
     /** The output intent, as PDF/X registers it. */
     const OUTPUT_INTENT = {
@@ -4538,11 +4533,7 @@
       const doc = await PDFDocument.create();
       const skipped = [];
       const profiles = new Map();
-      const [outputProfile, srgbProfile] = await Promise.all([
-        loadIccFile(ICC_FILES.output), loadIccFile(ICC_FILES.srgb)]);
-      // RGB images left without a profile because sRGB.icc is missing: those
-      // would make a PDF/X claim false.
-      let untaggedRgb = 0;
+      const outputProfile = await loadIccFile(ICC_FILES.output);
 
       for (const file of files) {
         try {
@@ -4550,8 +4541,7 @@
           const isJpeg = /^image\/jpe?g$/i.test(file.type) || /\.jpe?g$/i.test(file.name);
           const isPng  = /^image\/png$/i.test(file.type)   || /\.png$/i.test(file.name);
           // The image's own profile, kept with its pixels (see above).
-          const found = await extractIccProfile(bytes);
-          const icc = found === 'srgb' ? srgbProfile : found;
+          const icc = await extractIccProfile(bytes);
 
           let image = null;
           try {
@@ -4565,12 +4555,7 @@
           }
           const rgbIcc = icc && parseIccProfile(icc)?.space === 'RGB';
           if (image === null) image = await doc.embedPng(await transcodeToPng(file, !!rgbIcc));
-          let tagged = icc ? await attachIccProfile(doc, image, icc, profiles) : false;
-          if (!tagged && image.embedder?.colorSpace === 'DeviceRGB') {
-            // No profile of its own: say it is sRGB (pixels unchanged).
-            if (srgbProfile) tagged = await attachIccProfile(doc, image, srgbProfile, profiles);
-            if (!tagged) untaggedRgb++;
-          }
+          if (icc) await attachIccProfile(doc, image, icc, profiles);
 
           // Pixels → points at IMAGE_DPI, then shrink further if the longest
           // side would exceed the cap.
@@ -4588,11 +4573,13 @@
         }
       }
 
-      // PDF/X-4 for Coated FOGRA39 — only when it is true: the output
-      // profile is there, and no RGB image was left without a profile.
-      const pdfx = outputProfile && untaggedRgb === 0;
+      // Prepared for PDF/X-4 against FOGRA39: output intent, identification
+      // and the structure around the content. Whether the file conforms is
+      // for Acrobat's preflight to say — untagged images, say, will not —
+      // and for the author to settle; PDFhero changes no colour to force it.
+      const pdfx = !!outputProfile;
       if (pdfx) addOutputIntent(doc, outputProfile);
-      else console.warn(`[PDFhero] not PDF/X-4: ${!outputProfile ? `icc/${ICC_FILES.output} is missing` : `icc/${ICC_FILES.srgb} is missing, ${untaggedRgb} RGB image(s) untagged`}`);
+      else console.warn(`[PDFhero] no output intent: icc/${ICC_FILES.output} is missing`);
       const finished = await cleanMetadata(doc, {
         title: files.length === 1 ? files[0].name : `${files.length} images`,
         pdfx: pdfx ? 'PDF/X-4' : null,
