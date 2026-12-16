@@ -155,10 +155,29 @@ per field — open the console for a table of exactly where each value came from
 
 **Choose images** turns any number of images into a PDFhero PDF, one page per
 image, laid out at **300 dpi** so a 300 dpi source comes out at its physical
-size and the result is print-ready. JPEG and PNG are embedded as-is; anything
-else your browser can decode (WebP, GIF, BMP, AVIF, CMYK JPEG, 16-bit PNG) is
-re-encoded first. Then present it, ink on it, and **Save** — which is also how
-you get the PDF onto disk.
+size. JPEG and PNG are embedded as-is; anything else your browser can decode
+(WebP, GIF, BMP, AVIF, 16-bit PNG) is re-encoded losslessly first. Then
+present it, ink on it, and **Save** — which is also how you get the PDF onto
+disk.
+
+The result is **PDF/X-4**:
+
+- **Colour stays what it was.** An image's own ICC profile (JPEG, PNG, WebP,
+  AVIF) goes into the PDF as its colour space, byte for byte, with its pixels
+  unconverted — a Display P3 photo stays Display P3. Images without a profile
+  stay untagged, read as sRGB like everywhere else.
+- **Output intent sRGB.** PDF/X requires an output (printer-class) profile,
+  which the usual sRGB profile is not, so PDFhero embeds an sRGB output
+  profile of its own: the same colours, checked with Little CMS to within one
+  level in 255 both ways.
+- **The rest of PDF/X-4:** PDF 1.6 header, PDF/X-4 identification in Info and
+  XMP, TrimBox on every page, a document ID, Trapped, and Info and XMP dates
+  that agree.
+
+Saving any document that declares PDF/X keeps it that way: the cleaned copy
+keeps its output intent and conformance, and gets whatever of the above it
+lacks. A document that does not declare PDF/X is not made to claim it —
+PDFhero cannot vouch for content it did not create (fonts, colour spaces).
 
 ### Offline and installable
 

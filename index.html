@@ -4271,6 +4271,311 @@
      */
     const IMAGE_PAGE_MAX_PT = 1440;
 
+    // ── Colour: embedded ICC profiles and the PDF/X-4 output intent ─────
+    //
+    // An image that carries an ICC profile says what its numbers mean:
+    // (200, 30, 40) is one red in sRGB and a more saturated one in Display
+    // P3. Dropping the profile silently reinterprets the image, so PDFhero
+    // keeps it: the pixels go into the PDF unchanged and the profile becomes
+    // their /ICCBased colour space. An image without a profile is left as it
+    // is, DeviceRGB — which, under the sRGB output intent below, means sRGB,
+    // the same assumption every browser makes about it.
+
+    /**
+     * The ICC profile embedded in an image file, if any.
+     *
+     * JPEG: APP2 "ICC_PROFILE" segments, reassembled in sequence order.
+     * PNG: the iCCP chunk (zlib), or an sRGB chunk, which names sRGB without
+     * carrying a profile. WebP: the ICCP chunk. AVIF/HEIF: a colr box of type
+     * prof or rICC.
+     *
+     * @param {Uint8Array} bytes
+     * @returns {Promise<Uint8Array|'srgb'|null>}
+     */
+    async function extractIccProfile(bytes) {
+      const valid = (icc) => (icc && parseIccProfile(icc) ? icc : null);
+      const ascii = (at, n) => latin1At(bytes, at, n);
+      try {
+        if (bytes[0] === 0xFF && bytes[1] === 0xD8) {                     // JPEG
+          const parts = [];
+          let at = 2;
+          while (at + 4 <= bytes.length && bytes[at] === 0xFF) {
+            const marker = bytes[at + 1];
+            if (marker === 0xFF) { at++; continue; }
+            if (marker === 0xDA || marker === 0xD9) break;
+            const len = (bytes[at + 2] << 8) | bytes[at + 3];
+            if (marker === 0xE2 && ascii(at + 4, 12) === 'ICC_PROFILE\0') {
+              parts.push({ seq: bytes[at + 16], data: bytes.subarray(at + 18, at + 2 + len) });
+            }
+            at += 2 + len;
+          }
+          if (parts.length === 0) return null;
+          parts.sort((a, b) => a.seq - b.seq);
+          const out = new Uint8Array(parts.reduce((n, p) => n + p.data.length, 0));
+          let o = 0;
+          for (const p of parts) { out.set(p.data, o); o += p.data.length; }
+          return valid(out);
+        }
+        if (ascii(1, 3) === 'PNG') {                                      // PNG
+          let at = 8;
+          let srgb = false;
+          while (at + 8 <= bytes.length) {
+            const len = ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0;
+            const type = ascii(at + 4, 4);
+            if (type === 'iCCP') {
+              const data = bytes.subarray(at + 8, at + 8 + len);
+              const nul = data.indexOf(0);                 // profile name, then method byte
+              return valid(await inflate(data.subarray(nul + 2)));
+            }
+            if (type === 'sRGB') srgb = true;
+            if (type === 'IDAT' || type === 'IEND') break;
+            at += 12 + len;
+          }
+          return srgb ? 'srgb' : null;
+        }
+        if (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') {           // WebP
+          let at = 12;
+          while (at + 8 <= bytes.length) {
+            const size = bytes[at + 4] | (bytes[at + 5] << 8) | (bytes[at + 6] << 16) | (bytes[at + 7] << 24);
+            if (ascii(at, 4) === 'ICCP') return valid(bytes.slice(at + 8, at + 8 + size));
+            at += 8 + size + (size & 1);
+          }
+          return null;
+        }
+        if (ascii(4, 4) === 'ftyp') {                                     // AVIF / HEIF
+          const at = indexOfAscii(bytes.subarray(0, Math.min(bytes.length, 1 << 20)), 'colr');
+          if (at >= 4) {
+            const size = ((bytes[at - 4] << 24) | (bytes[at - 3] << 16) | (bytes[at - 2] << 8) | bytes[at - 1]) >>> 0;
+            const kind = ascii(at + 4, 4);
+            if (kind === 'prof' || kind === 'rICC') return valid(bytes.slice(at + 8, at - 4 + size));
+          }
+          return null;
+        }
+      } catch (err) {
+        console.warn('Reading the image\'s ICC profile failed:', err);
+      }
+      return null;
+    }
+
+    /** @type {Uint8Array|null} */
+    let srgbOutputProfileBytes = null;
+
+    /**
+     * An ICC v2 *output* (printer-class) profile with sRGB's colours, for the
+     * PDF/X-4 output intent and for images that declare sRGB without
+     * embedding a profile.
+     *
+     * PDF/X requires the output intent's profile to be an output profile;
+     * the familiar sRGB profile is a display profile, which preflight
+     * rejects. This one describes the same colour space with lookup tables:
+     * AToB (RGB → XYZ) linearises each channel with the sRGB curve and maps
+     * it through the sRGB primaries (D50-adapted) in a 2-point grid, which
+     * reproduces a linear map exactly; BToA (XYZ → RGB) inverts the
+     * primaries with the lut's own matrix and re-applies the curve. Both
+     * directions are sRGB.
+     *
+     * @returns {Uint8Array}
+     */
+    function srgbOutputProfile() {
+      if (srgbOutputProfileBytes) return srgbOutputProfileBytes;
+      const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      const enc = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+      // sRGB primaries, Bradford-adapted to the D50 PCS (ICC's sRGB values).
+      const M = [[0.4360747, 0.3850649, 0.1430804],
+                 [0.2225045, 0.7168786, 0.0606169],
+                 [0.0139322, 0.0971045, 0.7141733]];
+      const det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1])
+                - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+                + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+      const Mi = [
+        [(M[1][1] * M[2][2] - M[1][2] * M[2][1]) / det, (M[0][2] * M[2][1] - M[0][1] * M[2][2]) / det, (M[0][1] * M[1][2] - M[0][2] * M[1][1]) / det],
+        [(M[1][2] * M[2][0] - M[1][0] * M[2][2]) / det, (M[0][0] * M[2][2] - M[0][2] * M[2][0]) / det, (M[0][2] * M[1][0] - M[0][0] * M[1][2]) / det],
+        [(M[1][0] * M[2][1] - M[1][1] * M[2][0]) / det, (M[0][1] * M[2][0] - M[0][0] * M[2][1]) / det, (M[0][0] * M[1][1] - M[0][1] * M[1][0]) / det],
+      ];
+      const clamp16 = (x) => Math.max(0, Math.min(65535, Math.round(x)));
+      const table = (n, f) => Array.from({ length: n }, (_, i) => clamp16(f(i / (n - 1)) * 65535));
+      const ascii = (s) => Array.from(s, (c) => c.charCodeAt(0));
+
+      /** lut16Type ('mft2'); the matrix applies only when the input is XYZ. */
+      const lut16 = (inCh, outCh, grid, inT, clut, outT, matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1]) => {
+        const n = inT[0].length, m = outT[0].length;
+        const b = new Uint8Array(52 + 2 * (inCh * n + clut.length + outCh * m));
+        const dv = new DataView(b.buffer);
+        b.set(ascii('mft2'));
+        b[8] = inCh; b[9] = outCh; b[10] = grid;
+        matrix.forEach((v, i) => dv.setInt32(12 + 4 * i, Math.round(v * 65536)));
+        dv.setUint16(48, n); dv.setUint16(50, m);
+        let o = 52;
+        for (const v of [...inT.flat(), ...clut, ...outT.flat()]) { dv.setUint16(o, clamp16(v)); o += 2; }
+        return b;
+      };
+
+      // AToB: RGB → XYZ. Input curves linearise; a 2-point grid holds the
+      // primaries' matrix (PCS XYZ in lut16 is u1Fixed15: 1.0 = 32768).
+      const a2bClut = [];
+      for (const r of [0, 1]) for (const g of [0, 1]) for (const b of [0, 1]) {
+        for (const row of M) a2bClut.push((row[0] * r + row[1] * g + row[2] * b) * 32768);
+      }
+      const a2b = lut16(3, 3, 2,
+        [0, 1, 2].map(() => table(256, lin)),
+        a2bClut,
+        [0, 1, 2].map(() => [0, 65535]));
+
+      // BToA: XYZ → RGB. The lut's matrix (used for XYZ input) inverts the
+      // primaries exactly; the input curves take linear 0…1 (the PCS
+      // encoding reaches 2.0) across the grid, clipping only colours that
+      // are out of gamut; an identity grid; output curves apply the sRGB
+      // curve.
+      const b2aClut = [];
+      for (const r of [0, 1]) for (const g of [0, 1]) for (const b of [0, 1]) b2aClut.push(r * 65535, g * 65535, b * 65535);
+      const b2a = lut16(3, 3, 2,
+        [0, 1, 2].map(() => table(4096, (t) => Math.min(1, t * 65535 / 32768))),
+        b2aClut,
+        [0, 1, 2].map(() => table(4096, enc)),
+        Mi.flat());
+
+      // Gamut tag: required for output profiles; everything reads as in gamut.
+      const gamt = lut16(3, 1, 2, [0, 1, 2].map(() => [0, 65535]), new Array(8).fill(0), [[0, 65535]]);
+
+      const textDesc = (s) => {
+        const t = ascii(s + '\0');
+        const b = new Uint8Array(12 + t.length + 8 + 3 + 67);
+        b.set(ascii('desc'));
+        new DataView(b.buffer).setUint32(8, t.length);
+        b.set(t, 12);
+        return b;
+      };
+      const text = (s) => { const b = new Uint8Array(8 + s.length + 1); b.set(ascii('text')); b.set(ascii(s), 8); return b; };
+      const xyz = (x, y, z) => {
+        const b = new Uint8Array(20); const dv = new DataView(b.buffer);
+        b.set(ascii('XYZ '));
+        [x, y, z].forEach((v, i) => dv.setInt32(8 + 4 * i, Math.round(v * 65536)));
+        return b;
+      };
+
+      const desc = textDesc('sRGB IEC61966-2.1 (output profile)');
+      const cprt = text('No copyright, use freely. Made by PDFhero, NoSocial.Net');
+      const wtpt = xyz(0.9642, 1.0, 0.8249);
+      // Tags that share data point at the same bytes.
+      const tags = [['desc', desc], ['cprt', cprt], ['wtpt', wtpt],
+                    ['A2B0', a2b], ['A2B1', a2b], ['A2B2', a2b],
+                    ['B2A0', b2a], ['B2A1', b2a], ['B2A2', b2a], ['gamt', gamt]];
+      const unique = [...new Set(tags.map(([, d]) => d))];
+      const pad4 = (n) => (n + 3) & ~3;
+      let offset = 128 + 4 + 12 * tags.length;
+      const offsets = new Map();
+      for (const d of unique) { offsets.set(d, offset); offset = pad4(offset + d.length); }
+
+      const out = new Uint8Array(offset);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, offset);                       // profile size
+      dv.setUint32(8, 0x02100000);                   // version 2.1
+      out.set(ascii('prtr'), 12);                    // output device class
+      out.set(ascii('RGB '), 16);
+      out.set(ascii('XYZ '), 20);
+      const now = new Date();
+      [now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate(),
+       now.getUTCHours(), now.getUTCMinutes(), now.getUTCSeconds()].forEach((v, i) => dv.setUint16(24 + 2 * i, v));
+      out.set(ascii('acsp'), 36);
+      [0.9642, 1.0, 0.8249].forEach((v, i) => dv.setInt32(68 + 4 * i, Math.round(v * 65536)));  // D50
+      dv.setUint32(128, tags.length);
+      tags.forEach(([sig, d], i) => {
+        out.set(ascii(sig), 132 + 12 * i);
+        dv.setUint32(136 + 12 * i, offsets.get(d));
+        dv.setUint32(140 + 12 * i, d.length);
+      });
+      for (const d of unique) out.set(d, offsets.get(d));
+      return (srgbOutputProfileBytes = out);
+    }
+
+    /**
+     * Give an embedded image its ICC profile as an /ICCBased colour space.
+     * Skipped, with a console note, when the profile does not fit the image
+     * (a grey profile on what pdf-lib has expanded to RGB, say).
+     *
+     * @param {PDFDocument} doc
+     * @param {PDFImage} image
+     * @param {Uint8Array} icc
+     * @param {Map<string, PDFRef>} cache  One stream per distinct profile
+     * @returns {Promise<boolean>}  Whether the profile was attached
+     */
+    async function attachIccProfile(doc, image, icc, cache) {
+      const { PDFName } = PDFLib;
+      const info = parseIccProfile(icc);
+      if (!info) return false;
+      await image.embed();
+      const xobject = doc.context.lookup(image.ref);
+      const dict = xobject?.dict;
+      if (!dict) return false;
+      const cs = dict.get(PDFName.of('ColorSpace'));
+      const components = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 }[cs?.decodeText?.()];
+      const n = { GRAY: 1, RGB: 3, CMYK: 4 }[info.space];
+      if (!components || components !== n) {
+        console.warn(`ICC profile "${info.name}" (${info.space}) does not fit a ${cs?.decodeText?.()} image; left as it is`);
+        return false;
+      }
+      const key = `${icc.length}:${crc32(icc)}`;
+      let ref = cache.get(key);
+      if (!ref) {
+        ref = doc.context.register(doc.context.flateStream(icc, { N: n, Alternate: cs.decodeText() }));
+        cache.set(key, ref);
+      }
+      dict.set(PDFName.of('ColorSpace'), doc.context.obj([PDFName.of('ICCBased'), ref]));
+      return true;
+    }
+
+    /**
+     * Declare a document PDF/X-4 against sRGB: the output intent with the
+     * sRGB output profile, TrimBox on every page that lacks one. The rest of
+     * the identification (Info, XMP, Trapped, ID, version) is written by
+     * cleanMetadata(), which every save runs.
+     * @param {PDFDocument} doc
+     */
+    function addSrgbOutputIntent(doc) {
+      const { PDFName, PDFString } = PDFLib;
+      const context = doc.context;
+      const profile = context.register(context.flateStream(srgbOutputProfile(), { N: 3 }));
+      const intent = context.obj({
+        Type: 'OutputIntent',
+        S: 'GTS_PDFX',
+        OutputConditionIdentifier: PDFString.of('sRGB IEC61966-2.1'),
+        RegistryName: PDFString.of('http://www.color.org'),
+        Info: PDFString.of('sRGB IEC61966-2.1'),
+        DestOutputProfile: profile,
+      });
+      doc.catalog.set(PDFName.of('OutputIntents'), context.obj([intent]));
+    }
+
+    /**
+     * PDF/X needs every page to state its finished size: give pages with
+     * neither TrimBox nor ArtBox a TrimBox equal to their CropBox (which is
+     * the MediaBox unless the page says otherwise).
+     * @param {PDFDocument} doc
+     */
+    function ensureTrimBoxes(doc) {
+      const { PDFName } = PDFLib;
+      for (const page of doc.getPages()) {
+        if (page.node.get(PDFName.of('TrimBox')) || page.node.get(PDFName.of('ArtBox'))) continue;
+        const box = page.getCropBox();
+        page.setTrimBox(box.x, box.y, box.width, box.height);
+      }
+    }
+
+    /**
+     * Set the header of saved PDF bytes to what the declared conformance
+     * allows: PDF/X-4 is PDF 1.6, and pdf-lib always writes "%PDF-1.7".
+     * The two are the same length, so no offset in the file moves.
+     * @param {Uint8Array} bytes  Output of PDFDocument.save()
+     * @param {string|null} pdfx  Declared PDF/X version, if any
+     * @returns {Uint8Array}
+     */
+    function pdfHeaderFor(bytes, pdfx) {
+      if (pdfx && /PDF\/X-4/.test(pdfx) && latin1At(bytes, 0, 8) === '%PDF-1.7') {
+        bytes[7] = 0x36;   // "7" → "6"
+      }
+      return bytes;
+    }
+
     /**
      * Re-encode an image the PDF format cannot carry directly (WebP, GIF, BMP,
      * AVIF…) as PNG, by way of a canvas.
@@ -4278,8 +4583,12 @@
      * @param {Blob} file
      * @returns {Promise<Uint8Array>} PNG bytes
      */
-    async function transcodeToPng(file) {
-      const bitmap = await createImageBitmap(file);
+    async function transcodeToPng(file, keepPixels = false) {
+      // keepPixels: decode without colour management, so the numbers stay
+      // those of the file and the image's own ICC profile still applies to
+      // them. Otherwise the browser converts to sRGB, as for any untagged
+      // image.
+      const bitmap = await createImageBitmap(file, keepPixels ? { colorSpaceConversion: 'none' } : {});
       const canvas = document.createElement('canvas');
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
@@ -4309,24 +4618,33 @@
       const { PDFDocument } = PDFLib;
       const doc = await PDFDocument.create();
       const skipped = [];
+      const profiles = new Map();
 
       for (const file of files) {
         try {
           const bytes = new Uint8Array(await file.arrayBuffer());
           const isJpeg = /^image\/jpe?g$/i.test(file.type) || /\.jpe?g$/i.test(file.name);
           const isPng  = /^image\/png$/i.test(file.type)   || /\.png$/i.test(file.name);
+          // The image's own profile, kept with its pixels (see above).
+          const found = await extractIccProfile(bytes);
+          const icc = found === 'srgb' ? srgbOutputProfile() : found;
 
           let image = null;
           try {
             if (isJpeg)     image = await doc.embedJpg(bytes);
             else if (isPng) image = await doc.embedPng(bytes);
+            // Untagged CMYK has no meaning under an RGB output intent, and
+            // PDF/X forbids it: let the browser turn it into RGB instead.
+            if (image && !icc && image.embedder?.colorSpace === 'DeviceCMYK') image = null;
           } catch (err) {
-            // Variants pdf-lib cannot read directly — CMYK JPEG, interlaced or
-            // 16-bit PNG — still decode in the browser, so re-encode instead
-            // of dropping the image.
+            // Variants pdf-lib cannot read directly — interlaced or 16-bit
+            // PNG — still decode in the browser, so re-encode instead of
+            // dropping the image.
             console.warn(`${file.name}: embedding the original failed, re-encoding as PNG`, err);
           }
-          if (image === null) image = await doc.embedPng(await transcodeToPng(file));
+          const rgbIcc = icc && parseIccProfile(icc)?.space === 'RGB';
+          if (image === null) image = await doc.embedPng(await transcodeToPng(file, !!rgbIcc));
+          if (icc) await attachIccProfile(doc, image, icc, profiles);
 
           // Pixels → points at IMAGE_DPI, then shrink further if the longest
           // side would exceed the cap.
@@ -4344,13 +4662,18 @@
         }
       }
 
-      const version = appVersion ? ` v${appVersion}` : '';
-      doc.setCreator(`PDFhero by NoSocial.Net${version}`);
-      doc.setProducer(`PDFhero by NoSocial.Net${version}`);
-      doc.setTitle(files.length === 1 ? files[0].name : `${files.length} images`);
+      // PDF/X-4 against sRGB, identified and with metadata in order — the
+      // same finishing a saved hero copy gets.
+      addSrgbOutputIntent(doc);
+      const finished = await cleanMetadata(doc, {
+        title: files.length === 1 ? files[0].name : `${files.length} images`,
+        pdfx: 'PDF/X-4',
+      });
 
       return {
-        bytes: await doc.save(),
+        // Plain objects rather than object streams: preflight tools and the
+        // panel's own direct parser read them as they are.
+        bytes: pdfHeaderFor(await doc.save({ useObjectStreams: false }), finished.pdfx),
         pages: doc.getPageCount(),
         skipped,
       };
@@ -5067,6 +5390,25 @@
       doc.setCreationDate(now);
       doc.setModificationDate(now);
 
+      // A fresh document ID: the copy is a new file, and PDF/X requires one.
+      const randomId = () => PDFLib.PDFHexString.of(
+        [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''));
+      context.trailerInfo.ID = context.obj([randomId(), randomId()]);
+
+      // ── PDF/X: keep a declared conformance true ───────────────────
+      // What PDF/X asks of the file around its content: a Trapped key
+      // (False unless the file says otherwise), the version in Info as well
+      // as XMP, and a TrimBox on every page. (PDF/X-4's PDF 1.6 header is
+      // set on the saved bytes by pdfHeaderFor(): pdf-lib's writer always
+      // writes 1.7.)
+      if (pdfx) {
+        if (!info.get(PDFName.of('Trapped'))) info.set(PDFName.of('Trapped'), PDFName.of('False'));
+        if (!info.get(PDFName.of('GTS_PDFXVersion'))) {
+          info.set(PDFName.of('GTS_PDFXVersion'), PDFLib.PDFString.of(pdfx));
+        }
+        ensureTrimBoxes(doc);
+      }
+
       // ── Walk everything reachable; strip private keys, EXIF ──────
       const trailer = context.trailerInfo;
       const live = new Set();
@@ -5111,7 +5453,8 @@
       }
 
       // ── Fresh XMP, in step with Info ─────────────────────────────
-      const iso = now.toISOString();
+      // To the second, as the Info dates are: preflight compares the two.
+      const iso = now.toISOString().replace(/\.\d{3}Z$/, 'Z');
       const ns = [
         'xmlns:xmp="http://ns.adobe.com/xap/1.0/"',
         'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"',
@@ -5154,7 +5497,7 @@
                                        { Type: 'Metadata', Subtype: 'XML' });
       doc.catalog.set(PDFName.of('Metadata'), context.register(xmpStream));
 
-      return { jpegsStripped, objectsDropped };
+      return { jpegsStripped, objectsDropped, pdfx: pdfx ?? null };
     }
 
     // ── Metadata report ───────────────────────────────────────────
@@ -5699,7 +6042,7 @@
           pdfx: AppState.meta?.pdfXLevel ?? null,
         });
         console.log('[PDFhero] metadata cleaned:', report);
-        const bytes    = await doc.save();
+        const bytes    = pdfHeaderFor(await doc.save({ useObjectStreams: false }), report.pdfx);
         const blob     = new Blob([bytes], { type: 'application/pdf' });
         const url      = URL.createObjectURL(blob);
         const a        = document.createElement('a');
