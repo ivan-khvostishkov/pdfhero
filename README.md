@@ -164,9 +164,9 @@ The result is **prepared for PDF/X-4**, for offset printing on coated paper.
 PDFhero does what it can to the file's structure; whether it conforms is for
 Acrobat's preflight to say and for you to decide:
 
-- **Output intent FOGRA39** (ISO 12647-2:2004, coated), its profile embedded
-  as PDF/X-4 requires. It is the only profile PDFhero adds, from a standard
-  file in [`icc/`](icc/) used as published.
+- **Output intent FOGRA51** (ISO 12647-2:2013, premium coated), with ECI's
+  *PSO Coated v3* profile embedded as PDF/X-4 requires. It is the only profile
+  PDFhero adds, used exactly as published — see [`icc/`](icc/README.md).
 - **Colour is untouched.** An image's own ICC profile (JPEG, PNG, WebP, AVIF)
   goes into the PDF as its colour space, byte for byte, with its pixels
   unconverted. An image without a profile goes in exactly as it is — if
@@ -243,7 +243,7 @@ python -m http.server 8000   # then visit http://localhost:8000/index.html
 
 A server (rather than `file://`) is needed because the service worker, the
 PDF.js worker and `pdfcpu.wasm` all require a real origin. The deployable set
-is `index.html`, `manifest.json`, `sw.js`, `pdfcpu.wasm`, `icons/`, `icc/` and
+is `index.html`, `manifest.json`, `sw.js`, `pdfcpu.wasm`, `icons/` and
 `deploy/customHttp.yml`; the `dist` GitHub Actions workflow assembles exactly
 that into a zip you can hand straight to a static host.
 

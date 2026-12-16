@@ -4354,51 +4354,115 @@
     }
 
     /**
-     * The ICC profiles PDFhero ships, in icc/ next to the app. They are
-     * standard profiles, used exactly as published — PDFhero makes none of
-     * its own:
+     * The output intent: PSO Coated v3, ECI's profile for FOGRA51 — ISO
+     * 12647-2:2013 offset printing on premium coated stock (printing
+     * substrate 1), the current reference condition in Europe. Acrobat or
+     * the RIP converts the document's colours to it.
      *
-     *  - Coated_Fogra39L_VIGC_260.icc: the output intent, FOGRA39 (ISO
-     *    12647-2:2004, coated paper), the reference condition for offset
-     *    printing in Europe — VIGC's profile from the ICC Profile Registry,
-     *    free to use, embed and share (icc/README.md). Acrobat or the RIP
-     *    converts the document's colours to it.
+     * It is the only profile PDFhero adds. Images keep the profile they came
+     * with, or stay without one: tagging them is the author's call, and an
+     * untagged image is for Acrobat's preflight to report and the author to
+     * fix at the source.
      *
-     * It is the only profile PDFhero adds. Images keep the profile they
-     * came with, or stay without one: tagging them is the author's call,
-     * and an untagged image is for Acrobat's preflight to report and the
-     * author to fix at the source.
+     * ECI's terms let anyone use, embed and exchange the profile, but not
+     * distribute it without ECI's permission — so PDFhero does not host it.
+     * The browser downloads it from the ICC Profile Registry, its official
+     * source (which allows that from any site), the first time a PDF is
+     * built from images, and the service worker keeps that copy for offline
+     * use. The SHA-256 pins the exact published file.
      */
-    const ICC_FILES = { output: 'Coated_Fogra39L_VIGC_260.icc' };
+    const OUTPUT_PROFILE = {
+      url: 'https://registry.color.org/profile-registry/profiles/PSOcoated_v3.icc',
+      sha256: 'c30ad2c01e8f93135ec7682c535e0a81bc2d177c301e196376c5f5838b5c8e86',
+      name: 'PSO Coated v3',
+    };
 
-    /** The output intent, as PDF/X registers it. */
+    /** The output intent, as PDF/X registers it (wording from the ICC Profile Registry). */
     const OUTPUT_INTENT = {
-      OutputConditionIdentifier: 'FOGRA39',
-      // As the ICC Profile Registry defines the printing condition.
-      OutputCondition: 'Offset printing, according to ISO 12647-2:2004/Amd 1, paper type 1 or 2 = coated art, 115 g/m², tone value increase curves 40% CMY: 53% and 40% B (K): 56% B(K)',
+      OutputConditionIdentifier: 'FOGRA51',
+      OutputCondition: 'Sheet-fed and heat-set web offset printing according to ISO 12647-2:2013 on Premium Coated stock (Printing Substrate 1)',
       RegistryName: 'http://www.color.org',
     };
 
-    /** @type {Map<string, Promise<Uint8Array|null>>} */
-    const iccFileCache = new Map();
+    /** @type {Promise<Uint8Array|null>|null} */
+    let outputProfilePromise = null;
 
     /**
-     * Load one of the shipped ICC profiles (cached by the service worker
-     * after the first use, so it works offline from then on).
-     * @param {string} name  File name in icc/
-     * @returns {Promise<Uint8Array|null>}  null when it is not there
+     * SHA-256 of some bytes, as hex. crypto.subtle exists only in secure
+     * contexts, and PDFhero is also opened over plain http on a local
+     * network, so there is a small implementation of FIPS 180-4 to fall
+     * back on.
+     * @param {Uint8Array} bytes
+     * @returns {Promise<string>}
      */
-    function loadIccFile(name) {
-      if (!iccFileCache.has(name)) {
-        iccFileCache.set(name, fetch(`./icc/${name}`)
-          .then((res) => (res.ok ? res.arrayBuffer() : null))
-          .then((buf) => {
-            const bytes = buf ? new Uint8Array(buf) : null;
-            return bytes && parseIccProfile(bytes) ? bytes : null;
-          })
-          .catch(() => null));
+    async function sha256Hex(bytes) {
+      const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      if (globalThis.crypto?.subtle) return hex(await crypto.subtle.digest('SHA-256', bytes));
+      const K = new Uint32Array([
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+      const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+      // Message plus padding: 0x80, zeros, and the length in bits (64-bit, big-endian).
+      const len = bytes.length;
+      const padded = new Uint8Array(Math.ceil((len + 9) / 64) * 64);
+      padded.set(bytes);
+      padded[len] = 0x80;
+      const dv = new DataView(padded.buffer);
+      dv.setUint32(padded.length - 8, Math.floor(len / 0x20000000));
+      dv.setUint32(padded.length - 4, (len * 8) >>> 0);
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let off = 0; off < padded.length; off += 64) {
+        for (let t = 0; t < 16; t++) W[t] = dv.getUint32(off + 4 * t);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(W[t - 15], 7) ^ rotr(W[t - 15], 18) ^ (W[t - 15] >>> 3);
+          const s1 = rotr(W[t - 2], 17) ^ rotr(W[t - 2], 19) ^ (W[t - 2] >>> 10);
+          W[t] = (W[t - 16] + s0 + W[t - 7] + s1) >>> 0;
+        }
+        let [a, b, c, d, e, f, g, h] = H;
+        for (let t = 0; t < 64; t++) {
+          const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[t] + W[t]) >>> 0;
+          const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+          h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+        }
+        H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
       }
-      return iccFileCache.get(name);
+      const out = new DataView(new ArrayBuffer(32));
+      H.forEach((v, i) => out.setUint32(4 * i, v));
+      return hex(out.buffer);
+    }
+
+    /**
+     * The output intent's profile: from the browser's cache once fetched,
+     * otherwise from the ICC Profile Registry. Only the exact published
+     * file is accepted.
+     * @returns {Promise<Uint8Array|null>}  null when it cannot be had
+     *          (offline before the first download, or a mismatch)
+     */
+    function loadOutputProfile() {
+      if (!outputProfilePromise) {
+        outputProfilePromise = (async () => {
+          try {
+            const res = await fetch(OUTPUT_PROFILE.url, { mode: 'cors' });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            if (await sha256Hex(bytes) !== OUTPUT_PROFILE.sha256) throw new Error('not the published file (SHA-256 differs)');
+            return bytes;
+          } catch (err) {
+            console.warn(`[PDFhero] output intent profile unavailable: ${err.message ?? err}`);
+            outputProfilePromise = null;   // try again next time
+            return null;
+          }
+        })();
+      }
+      return outputProfilePromise;
     }
 
     /**
@@ -4457,7 +4521,7 @@
         OutputConditionIdentifier: PDFString.of(OUTPUT_INTENT.OutputConditionIdentifier),
         OutputCondition: PDFString.of(OUTPUT_INTENT.OutputCondition),
         RegistryName: PDFString.of(OUTPUT_INTENT.RegistryName),
-        Info: PDFString.of(info.name ?? ICC_FILES.output),
+        Info: PDFString.of(info.name ?? OUTPUT_PROFILE.name),
         DestOutputProfile: ref,
       });
       doc.catalog.set(PDFName.of('OutputIntents'), context.obj([intent]));
@@ -4536,7 +4600,7 @@
       const doc = await PDFDocument.create();
       const skipped = [];
       const profiles = new Map();
-      const outputProfile = await loadIccFile(ICC_FILES.output);
+      const outputProfile = await loadOutputProfile();
 
       for (const file of files) {
         try {
@@ -4576,13 +4640,14 @@
         }
       }
 
-      // Prepared for PDF/X-4 against FOGRA39: output intent, identification
+      // Prepared for PDF/X-4 against FOGRA51: output intent, identification
       // and the structure around the content. Whether the file conforms is
       // for Acrobat's preflight to say — untagged images, say, will not —
       // and for the author to settle; PDFhero changes no colour to force it.
       const pdfx = !!outputProfile;
       if (pdfx) addOutputIntent(doc, outputProfile);
-      else console.warn(`[PDFhero] no output intent: icc/${ICC_FILES.output} is missing`);
+      else showError(`The output intent profile (${OUTPUT_PROFILE.name}) could not be downloaded — offline? ` +
+                     'This PDF has no output intent and is not prepared for PDF/X; build it again once online.');
       const finished = await cleanMetadata(doc, {
         title: files.length === 1 ? files[0].name : `${files.length} images`,
         pdfx: pdfx ? 'PDF/X-4' : null,

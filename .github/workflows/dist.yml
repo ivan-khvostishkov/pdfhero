@@ -95,17 +95,13 @@ jobs:
           # The app icons: favicon, install and home-screen icons. index.html,
           # manifest.json and the service worker's pre-cache all point here.
           cp -r icons dist/
-          # The output intent's ICC profile for PDFs built from images.
-          mkdir -p dist/icc
-          cp icc/*.icc dist/icc/
 
       - name: Verify bundle
         run: |
           set -euo pipefail
           for f in index.html manifest.json sw.js pdfcpu.wasm customHttp.yml \
                    icons/icon.svg icons/icon-192.png icons/icon-512.png \
-                   icons/icon-maskable-512.png icons/apple-touch-icon.png \
-                   icc/Coated_Fogra39L_VIGC_260.icc; do
+                   icons/icon-maskable-512.png icons/apple-touch-icon.png; do
             if [ ! -s "dist/$f" ]; then
               echo "::error::dist/$f is missing or empty"
               exit 1

@@ -9,7 +9,7 @@
 // sw.js on every visit (it is served uncached), sees the new version, and
 // installs this worker, which fills a fresh cache. It then takes over at
 // once and deletes the old caches; the open page offers a reload.
-const APP_VERSION = '1.19.0';
+const APP_VERSION = '1.20.0';
 
 const CACHE_NAME = `pdfhero-v${APP_VERSION}`;
 
@@ -28,18 +28,14 @@ const CACHED_URLS = [
   'https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js',
 ];
 
-// The output intent's ICC profile (see index.html, ICC_FILES). Pre-cached
-// when present; a missing one must not stop the app installing.
-const OPTIONAL_URLS = [
-  './icc/Coated_Fogra39L_VIGC_260.icc',
-];
+// The output intent's ICC profile is not pre-cached: index.html downloads it
+// from the ICC Profile Registry when a PDF is first built from images, and
+// the fetch handler below keeps that response for offline use.
 
 // Install: pre-cache all known assets
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      cache.addAll(CACHED_URLS).then(() =>
-        Promise.all(OPTIONAL_URLS.map((url) => cache.add(url).catch(() => {})))))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CACHED_URLS))
   );
   // Activate immediately without waiting for existing clients to close
   self.skipWaiting();

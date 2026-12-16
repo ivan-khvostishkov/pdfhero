@@ -1,31 +1,34 @@
 # ICC profiles
 
-The output intent PDFhero embeds in PDFs it builds from images. It is the
-only profile PDFhero adds: images keep the profile they came with, or stay
-without one. The file is used exactly as published; PDFhero does not
-generate or modify profiles.
+PDFhero adds exactly one ICC profile to the PDFs it builds from images: the
+output intent. Images keep the profile they came with, or stay without one.
+PDFhero does not generate, modify or host profiles.
 
-## Coated_Fogra39L_VIGC_260.icc
+## PSO Coated v3 (PSOcoated_v3.icc) — output intent
 
 | | |
 |---|---|
-| Used for | PDF/X-4 output intent (`OutputConditionIdentifier` FOGRA39) |
-| Printing condition | ISO 12647-2:2004/Amd 1, paper type 1 or 2 (coated art, 115 g/m²) |
-| Characterization data | FOGRA39 |
-| Separation | TAC 260%, max GCR, max black 100%, TVI 13% CMY / 16% K |
-| Profile | ICC v2.1, output (prtr) class, CMYK → Lab, 8,652,444 bytes |
-| Provider | VIGC |
-| Copyright | X-Rite, Inc. |
-| Source | ICC Profile Registry, https://registry.color.org/profile-registry/Coated_Fogra39L_VIGC_260 |
-| Downloaded | 2026-12-16, from https://registry.color.org/profile-registry/profiles/Coated_Fogra39L_VIGC_260.icc |
-| SHA-256 | `8decbce6c2efafdce11eca36571f5e22b5cb85418343a87d84c9289369e3519e` |
+| Used for | PDF/X-4 output intent (`OutputConditionIdentifier` FOGRA51) |
+| Printing condition | ISO 12647-2:2013, Printing Substrate 1 "Premium Coated"; sheet-fed and heat-set web offset |
+| Characterization data | FOGRA51 |
+| Separation | TAC 300%, medium GCR, max black 96%, black start 10%, TVI CMYK 16% |
+| Profile | ICC v2.4, output (prtr) class, CMYK, 2,195,228 bytes (about 1.8 MB compressed in a PDF) |
+| Provider | ECI European Color Initiative |
+| Copyright | Heidelberger Druckmaschinen AG |
+| Registry page | https://registry.color.org/profile-registry/PSOcoated_v3 |
+| File | https://registry.color.org/profile-registry/profiles/PSOcoated_v3.icc |
+| SHA-256 | `c30ad2c01e8f93135ec7682c535e0a81bc2d177c301e196376c5f5838b5c8e86` |
 
-Terms of use, verbatim from the registry page:
+Licence, verbatim from the registry page:
 
-> This profile is made available by VIGC, with permission of X-rite, and may
-> be used, embedded, exchanged, and shared without restriction. It may not be
-> altered or sold without written permission of VIGC
+> This profile is made available by ECI European Color Initiative, with
+> permission of Heidelberger Druckmaschinen AG, and may be used, embedded and
+> exchanged without restriction. It may not be distributed, sold or altered
+> without written permission of ECI European Color Initiative.
 
-So: never edit, re-save or rename-and-modify this file, and do not sell it.
-Without it, PDFs built from images get no output intent and are not prepared
-for PDF/X.
+Embedding it in PDFs is allowed; distributing the file is not. So it is
+**not in this repository and not in the deployed app**. The browser downloads
+it from the ICC Profile Registry (which serves it to any site) the first time
+a PDF is built from images, checks the SHA-256 above, and keeps that copy in
+its cache for offline use. If it cannot be downloaded, the PDF is built
+without an output intent and PDFhero says so.
