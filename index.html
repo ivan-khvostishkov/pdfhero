@@ -723,7 +723,7 @@
         <div class="shortcut-row"><span class="shortcut-key">E</span><span>Erase all annotations</span></div>
         <div class="shortcut-row"><span class="shortcut-key">U / Z</span><span>Undo / redo last stroke</span></div>
         <div class="shortcut-row"><span class="shortcut-key">S</span><span>Capture screenshot (adds to the download stack)</span></div>
-        <div class="shortcut-row"><span class="shortcut-key">1–9, 0</span><span>Ink colour: <span class="ink-swatch" style="background:#e94560" title="1 — red"></span><span class="ink-swatch" style="background:#4a9ede" title="2 — blue"></span><span class="ink-swatch" style="background:#4caf8a" title="3 — green"></span><span class="ink-swatch" style="background:#e0a040" title="4 — amber"></span><span class="ink-swatch" style="background:#f5d547" title="5 — yellow"></span><span class="ink-swatch" style="background:#9b6bdf" title="6 — violet"></span><span class="ink-swatch" style="background:#ff7a3d" title="7 — orange"></span><span class="ink-swatch" style="background:#2ec4c4" title="8 — teal"></span><span class="ink-swatch" style="background:#1a1a2e" title="9 — ink black"></span><span class="ink-swatch" style="background:#ffffff" title="0 — white"></span></span></div>
+        <div class="shortcut-row"><span class="shortcut-key">1–9, 0</span><span>Ink colour: <span class="ink-swatch" style="background:#e94560" title="1 — red"></span><span class="ink-swatch" style="background:#ff7a3d" title="2 — orange"></span><span class="ink-swatch" style="background:#f5d547" title="3 — yellow"></span><span class="ink-swatch" style="background:#4caf8a" title="4 — green"></span><span class="ink-swatch" style="background:#4a9ede" title="5 — light blue"></span><span class="ink-swatch" style="background:#3a5bd9" title="6 — blue"></span><span class="ink-swatch" style="background:#9b6bdf" title="7 — violet"></span><span class="ink-swatch" style="background:#8a8a96" title="8 — grey"></span><span class="ink-swatch" style="background:#1a1a2e" title="9 — black"></span><span class="ink-swatch" style="background:#ffffff" title="0 — white"></span></span></div>
 
         <!-- Touch devices have no keyboard: the black margin around the slide
              carries the same actions as the keys above. -->
@@ -4924,19 +4924,20 @@
     // ── Ink colours ──────────────────────────────────────────────
     //
     // The number keys pick the ink while presenting, in the order of the
-    // keyboard row 1…9, 0. The first four are PDFhero's own interface
-    // colours; the rest round the set out for slides light and dark.
+    // keyboard row 1…9, 0: the rainbow first, red to violet (каждый охотник
+    // желает знать, где сидит фазан), then grey, black and white. Red is the
+    // brand accent and light blue the panel's viewport blue.
 
     const INK_PALETTE = {
       1: { hex: '#e94560', name: 'red' },         // the brand accent
-      2: { hex: '#4a9ede', name: 'blue' },        // the panel's viewport blue
-      3: { hex: '#4caf8a', name: 'green' },       // the panel's pdfcpu green
-      4: { hex: '#e0a040', name: 'amber' },       // the panel's direct-parsing amber
-      5: { hex: '#f5d547', name: 'yellow' },
-      6: { hex: '#9b6bdf', name: 'violet' },
-      7: { hex: '#ff7a3d', name: 'orange' },
-      8: { hex: '#2ec4c4', name: 'teal' },
-      9: { hex: '#1a1a2e', name: 'ink black' },   // the app's background, for white slides
+      2: { hex: '#ff7a3d', name: 'orange' },
+      3: { hex: '#f5d547', name: 'yellow' },
+      4: { hex: '#4caf8a', name: 'green' },       // the panel's pdfcpu green
+      5: { hex: '#4a9ede', name: 'light blue' },  // the panel's viewport blue
+      6: { hex: '#3a5bd9', name: 'blue' },
+      7: { hex: '#9b6bdf', name: 'violet' },
+      8: { hex: '#8a8a96', name: 'grey' },
+      9: { hex: '#1a1a2e', name: 'black' },       // the app's background, for white slides
       0: { hex: '#ffffff', name: 'white' },       // for dark slides
     };
 

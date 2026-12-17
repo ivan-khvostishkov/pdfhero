@@ -223,7 +223,7 @@ look it shares with Clark Nova's **CN**.
 | `E` | Erase all annotations on the page |
 | `U` / `Z` | Undo / redo the last stroke |
 | `S` | Capture a screenshot onto the download stack |
-| `1`–`9`, `0` | Ink colour: 1 red, 2 blue, 3 green, 4 amber, 5 yellow, 6 violet, 7 orange, 8 teal, 9 ink black, 0 white (remembered) |
+| `1`–`9`, `0` | Ink colour: the rainbow 1 red, 2 orange, 3 yellow, 4 green, 5 light blue, 6 blue, 7 violet; then 8 grey, 9 black, 0 white (remembered) |
 
 **Touch** — the black margin around the slide carries the same actions, so a
 tablet needs no keyboard:
