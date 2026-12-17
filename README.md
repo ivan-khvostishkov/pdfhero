@@ -189,6 +189,13 @@ landscape on a landscape screen, portrait on a portrait one — to draw on.
 **Save** turns the drawing into a one-page PDF; a screenshot at 300 dpi is A4
 at print resolution (3508 × 2480 px, or 2480 × 3508).
 
+The whiteboard is prepared for PDF/X-4 like a PDF built from images: PSO
+Coated v3 output intent, and the ink saved in **CMYK** — the colours of the
+ink keys as they print on that press (computed once from the published
+profile), grey and black in black ink only, white as no ink — so the file
+holds no RGB at all. Ink on any document with a CMYK output intent is saved
+the same way; on other documents it stays RGB.
+
 ### Offline and installable
 
 PDFhero is a progressive web app. Install it from the address bar (Chrome,
