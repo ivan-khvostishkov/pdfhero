@@ -9,7 +9,7 @@
 // sw.js on every visit (it is served uncached), sees the new version, and
 // installs this worker, which fills a fresh cache. It then takes over at
 // once and deletes the old caches; the open page offers a reload.
-const APP_VERSION = '1.22.1';
+const APP_VERSION = '1.22.2';
 
 const CACHE_NAME = `pdfhero-v${APP_VERSION}`;
 
