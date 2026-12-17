@@ -153,7 +153,7 @@ per field — open the console for a table of exactly where each value came from
 
 ### Making a PDF out of images
 
-**Choose images** turns any number of images into a PDFhero PDF, one page per
+**Images** turns any number of images into a PDFhero PDF, one page per
 image, laid out at **300 dpi** so a 300 dpi source comes out at its physical
 size. JPEG and PNG are embedded as-is; anything else your browser can decode
 (WebP, GIF, BMP, AVIF, 16-bit PNG) is re-encoded losslessly first. Then
@@ -206,7 +206,7 @@ look it shares with Clark Nova's **CN**.
   registers for PDFs and for the images it can turn into one (JPEG, PNG, WebP,
   GIF, BMP, AVIF). Make it the default and a double-click opens the file on
   the main screen, metadata and all; several images opened together become
-  one PDF, a page each, as with **Choose images**. Press **P** to present.
+  one PDF, a page each, as with **Images**. Press **P** to present.
 
 ---
 
