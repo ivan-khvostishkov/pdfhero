@@ -2122,6 +2122,22 @@
      *
      * @returns {Promise<void>}
      */
+    /** @type {Promise<void>|null} The one start-up of pdfcpu, shared by everyone who waits for it. */
+    let pdfcpuInitPromise = null;
+
+    /**
+     * Start pdfcpu if it has not been started, and resolve when it is ready
+     * or has failed. Opening a file waits on this rather than checking
+     * pdfcpuReady: the installed app receives a PDF from the file manager
+     * while the 28 MB module is still compiling, and a check at that moment
+     * fell back to direct parsing every time.
+     * @returns {Promise<void>}
+     */
+    function ensurePdfcpu() {
+      pdfcpuInitPromise ??= initPdfcpu();
+      return pdfcpuInitPromise;
+    }
+
     async function initPdfcpu() {
       // pdfcpu WASM — served locally as pdfcpu.wasm (v0.15.0) alongside PDFhero.html
       const PDFCPU_WASM_URL = './pdfcpu.wasm';
@@ -3049,6 +3065,8 @@
       let metaSource = 'fallback';
 
       // ── Step 1 & 2: Run pdfcpu ───────────────────────────────────
+      // Wait for start-up to finish: a file can arrive before it has.
+      await ensurePdfcpu();
       if (pdfcpuReady) {
         try {
           // ── Step 3: Normalise pdfcpu's info object ────────────────
@@ -6482,8 +6500,8 @@
     window.addEventListener('resize', updateViewportSize);
     window.addEventListener('resize', () => { if (!AppState.isPresenting) updateDpiLabels(null); });
 
-    // Initialise pdfcpu WASM at startup (non-blocking)
-    initPdfcpu();
+    // Initialise pdfcpu WASM at startup (non-blocking; files wait for it)
+    ensurePdfcpu();
 
   </script>
 
