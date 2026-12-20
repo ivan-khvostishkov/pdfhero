@@ -417,6 +417,19 @@
 
     #capture-toast.visible { opacity: 1; visibility: visible; }
 
+    /* The magnifier's lens: a circle over the slide that never takes input. */
+    #lens {
+      position: fixed;
+      z-index: 15;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.9);
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 8px 32px rgba(0, 0, 0, 0.6);
+      pointer-events: none;
+      background: #000;
+    }
+
+    #lens[hidden] { display: none; }
+
     /* The colour chosen with a number key, shown in the toast and in Help. */
     .ink-swatch {
       display: inline-block;
@@ -709,6 +722,8 @@
               aria-hidden="true"></canvas>
     </div>
     <div id="capture-toast" role="status" aria-live="polite"></div>
+    <!-- The magnifier's lens (M): the page under the pointer at 3×. -->
+    <canvas id="lens" hidden aria-hidden="true"></canvas>
   </section>
 
   <!-- ── About dialog ───────────────────────────────────────────── -->
@@ -723,6 +738,7 @@
         <div class="shortcut-row"><span class="shortcut-key">E</span><span>Erase all annotations</span></div>
         <div class="shortcut-row"><span class="shortcut-key">U / Z</span><span>Undo / redo last stroke</span></div>
         <div class="shortcut-row"><span class="shortcut-key">S</span><span>Capture screenshot (adds to the download stack)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">M</span><span>Magnifier on / off: press on the slide to see it 3× closer (L works too)</span></div>
         <div class="shortcut-row"><span class="shortcut-key">R / Shift+R</span><span>Turn the page clockwise / counterclockwise</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+C</span><span>Copy the page</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+X</span><span>Cut the page (the next one takes its place)</span></div>
@@ -5263,6 +5279,10 @@
       S          : () => captureScreenshot(pdfCanvas, annotationCanvas),
       r          : () => rotatePage(1),
       R          : () => rotatePage(-1),
+      m          : () => toggleLensMode(),
+      M          : () => toggleLensMode(),
+      l          : () => toggleLensMode(),
+      L          : () => toggleLensMode(),
       // 1…9, 0: ink colour (top row and numeric keypad alike).
       ...Object.fromEntries(Object.keys(INK_PALETTE).map((k) => [k, () => selectInk(k)])),
     };
@@ -5327,9 +5347,11 @@
      * no movement. Called on every mousemove inside the presenter.
      */
     function showCursorTemporarily() {
-      annotationCanvas.style.cursor = 'crosshair';
-      pdfCanvas.style.cursor        = 'crosshair';
-      presenterSection.style.cursor = 'crosshair';
+      // The crosshair draws; the magnifying glass looks (see the magnifier).
+      const cursor = lensMode ? MAGNIFIER_CURSOR : 'crosshair';
+      annotationCanvas.style.cursor = cursor;
+      pdfCanvas.style.cursor        = cursor;
+      presenterSection.style.cursor = cursor;
       if (AppState.cursorHideTimer) clearTimeout(AppState.cursorHideTimer);
       AppState.cursorHideTimer = setTimeout(hidePresenterCursor, 2000);
     }
@@ -5358,6 +5380,166 @@
      * @type {number|null}
      */
     let drawingPointerId = null;
+
+    // ── PresenterModule — magnifier ──────────────────────────────
+    //
+    // M (or L) switches the pointer between drawing (crosshair: dragging
+    // draws ink) and the magnifier (a small magnifying-glass cursor: nothing
+    // is drawn). With the magnifier, pressing on the slide hides the cursor
+    // and shows a round lens with the page under the pointer at 3× — rendered
+    // afresh at that resolution, ink included, so it is sharp rather than
+    // enlarged pixels. Dragging moves it; the lens always stays whole on
+    // screen (at the bottom of the page it rests on the screen's edge while
+    // still showing what is under the pointer). Releasing hides it.
+
+    const LENS_ZOOM = 3;
+
+    /** The magnifier cursor: a lens with a handle, hotspot at the lens's centre. */
+    const MAGNIFIER_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">' +
+      '<circle cx="11" cy="11" r="7.5" fill="rgba(255,255,255,0.15)" stroke="#000" stroke-width="4"/>' +
+      '<circle cx="11" cy="11" r="7.5" fill="none" stroke="#fff" stroke-width="2"/>' +
+      '<line x1="16.5" y1="16.5" x2="25" y2="25" stroke="#000" stroke-width="5" stroke-linecap="round"/>' +
+      '<line x1="16.5" y1="16.5" x2="25" y2="25" stroke="#fff" stroke-width="3" stroke-linecap="round"/>' +
+      '</svg>')}") 11 11, zoom-in`;
+
+    /** True while the pointer magnifies instead of drawing. */
+    let lensMode = false;
+
+    /** id of the pointer holding the lens down, or null. */
+    let lensPointerId = null;
+
+    /** Last pointer position while the lens is down, for a redraw when the sharp render arrives. */
+    let lensAt = null;
+
+    /**
+     * The current page rendered at LENS_ZOOM × its on-screen size (and the
+     * screen's pixel density), with its ink. Rebuilt when the page, its size
+     * on screen or its ink changes.
+     * @type {{key: string, canvas: HTMLCanvasElement|null, pending: Promise<void>|null}}
+     */
+    const lensSource = { key: '', canvas: null, pending: null };
+
+    /** What the lens render depends on. */
+    function lensKey() {
+      const strokes = AppState.strokes.get(AppState.currentPage) ?? [];
+      const points = strokes.reduce((n, st) => n + st.points.length, 0);
+      return `${AppState.pdfJsDoc?.fingerprints?.[0]}|${AppState.currentPage}|${pdfCanvas.width}x${pdfCanvas.height}|${strokes.length}:${points}`;
+    }
+
+    /** Make sure lensSource is (being) rendered for the page as it is now. */
+    function prepareLensSource() {
+      const key = lensKey();
+      if (lensSource.key === key) return lensSource.pending ?? Promise.resolve();
+      lensSource.key = key;
+      lensSource.canvas = null;
+      lensSource.pending = (async () => {
+        const page = await AppState.pdfJsDoc.getPage(AppState.currentPage);
+        const base = page.getViewport({ scale: 1 });
+        const dpr = window.devicePixelRatio || 1;
+        let scale = (pdfCanvas.width / base.width) * LENS_ZOOM * dpr;
+        // Stay within what a browser will hold in one canvas.
+        const fit = Math.min(1, 16000 / (base.width * scale), 16000 / (base.height * scale),
+                             Math.sqrt(40e6 / (base.width * base.height * scale * scale)));
+        scale *= fit;
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+        // Ink on top: drawStroke scales strokes to the canvas it draws on.
+        for (const stroke of AppState.strokes.get(AppState.currentPage) ?? []) drawStroke(ctx, stroke);
+        if (lensSource.key !== key) return;          // superseded meanwhile
+        lensSource.canvas = canvas;
+        if (lensAt) drawLens(lensAt.x, lensAt.y);    // sharpen what is showing
+      })().catch((err) => console.warn('Magnifier render failed:', err));
+      return lensSource.pending;
+    }
+
+    /** Lens diameter in CSS pixels: 40% of the shorter screen side, within reason. */
+    const lensDiameter = () => Math.round(Math.max(160, Math.min(420, 0.4 * Math.min(window.innerWidth, window.innerHeight))));
+
+    /**
+     * Show the lens for the pointer at (clientX, clientY): the page under
+     * that point, magnified, in a circle kept wholly on screen.
+     */
+    function drawLens(clientX, clientY) {
+      const lens = document.getElementById('lens');
+      const d = lensDiameter();
+      const dpr = window.devicePixelRatio || 1;
+      if (lens.width !== Math.round(d * dpr)) {
+        lens.width = lens.height = Math.round(d * dpr);
+        lens.style.width = lens.style.height = `${d}px`;
+      }
+      // The circle sits on the pointer, nudged back on screen at the edges.
+      const cx = Math.max(d / 2, Math.min(window.innerWidth - d / 2, clientX));
+      const cy = Math.max(d / 2, Math.min(window.innerHeight - d / 2, clientY));
+      lens.style.left = `${cx - d / 2}px`;
+      lens.style.top = `${cy - d / 2}px`;
+
+      // Until the sharp render is ready, the slide itself (and its ink) stands in.
+      const rect = annotationCanvas.getBoundingClientRect();
+      const ctx = lens.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, lens.width, lens.height);
+      const sources = lensSource.canvas ? [lensSource.canvas] : [pdfCanvas, annotationCanvas];
+      for (const src of sources) {
+        const k = src.width / rect.width;                  // source pixels per CSS pixel
+        const span = (d / LENS_ZOOM) * k;                  // source pixels across the lens
+        const sx = (clientX - rect.left) * k - span / 2;   // centred on the pointer itself
+        const sy = (clientY - rect.top) * k - span / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(src, sx, sy, span, span, 0, 0, lens.width, lens.height);
+      }
+      lens.hidden = false;
+    }
+
+    function hideLens() {
+      lensAt = null;
+      document.getElementById('lens').hidden = true;
+    }
+
+    /** M / L: switch between drawing and the magnifier. */
+    function toggleLensMode() {
+      lensMode = !lensMode;
+      if (!lensMode) hideLens();
+      else prepareLensSource();
+      showCaptureToast(lensMode ? 'Magnifier — press on the slide to look closer (M to draw)'
+                                : 'Drawing (M for the magnifier)');
+    }
+
+    annotationCanvas.addEventListener('pointerdown', (e) => {
+      if (!lensMode || lensPointerId !== null) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();                // no stroke
+      lensPointerId = e.pointerId;
+      try { annotationCanvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      hidePresenterCursor();
+      lensAt = { x: e.clientX, y: e.clientY };
+      prepareLensSource();
+      drawLens(e.clientX, e.clientY);
+    }, { capture: true });
+
+    annotationCanvas.addEventListener('pointermove', (e) => {
+      if (lensPointerId !== e.pointerId) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();                // no cursor while the lens is up
+      lensAt = { x: e.clientX, y: e.clientY };
+      drawLens(e.clientX, e.clientY);
+    }, { capture: true });
+
+    for (const type of ['pointerup', 'pointercancel']) {
+      annotationCanvas.addEventListener(type, (e) => {
+        if (lensPointerId !== e.pointerId) return;
+        e.stopImmediatePropagation();
+        try { annotationCanvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+        lensPointerId = null;
+        hideLens();
+      }, { capture: true });
+    }
 
     // Pointer events, not mouse events: the same handlers then serve mouse,
     // finger and stylus, which is what makes annotation work on mobile.
