@@ -723,6 +723,10 @@
         <div class="shortcut-row"><span class="shortcut-key">E</span><span>Erase all annotations</span></div>
         <div class="shortcut-row"><span class="shortcut-key">U / Z</span><span>Undo / redo last stroke</span></div>
         <div class="shortcut-row"><span class="shortcut-key">S</span><span>Capture screenshot (adds to the download stack)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">R / Shift+R</span><span>Turn the page clockwise / counterclockwise</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Ctrl+C</span><span>Copy the page</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Ctrl+X</span><span>Cut the page (the next one takes its place)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">Ctrl+V</span><span>Paste after this page / <b>Ctrl+Shift+V</b> before it</span></div>
         <div class="shortcut-row"><span class="shortcut-key">1–9, 0</span><span>Ink colour: <span class="ink-swatch" style="background:#e94560" title="1 — red"></span><span class="ink-swatch" style="background:#ff7a3d" title="2 — orange"></span><span class="ink-swatch" style="background:#f5d547" title="3 — yellow"></span><span class="ink-swatch" style="background:#4caf8a" title="4 — green"></span><span class="ink-swatch" style="background:#4a9ede" title="5 — light blue"></span><span class="ink-swatch" style="background:#3a5bd9" title="6 — blue"></span><span class="ink-swatch" style="background:#9b6bdf" title="7 — violet"></span><span class="ink-swatch" style="background:#777777" title="8 — grey"></span><span class="ink-swatch" style="background:#1a1a2e" title="9 — black"></span><span class="ink-swatch" style="background:#ffffff" title="0 — white"></span></span></div>
 
         <!-- Touch devices have no keyboard: the black margin around the slide
@@ -4136,6 +4140,28 @@
         filenameEl.textContent = opts.displayName;
         filenameEl.classList.add('has-file');
 
+        await fillPanel(generation);
+      } catch (err) {
+        showError(`Failed to load PDF: ${err.message ?? err}`);
+        // Nothing usable is open now; Present offers the blank page again.
+        AppState.pdfJsDoc = null;
+        document.getElementById('btn-present').disabled = false;
+        for (const id of ['meta-orientation', 'meta-ocr', 'meta-redaction']) {
+          const el = document.getElementById(id);
+          el.textContent = 'N/A';
+          el.className = '';
+        }
+      }
+    }
+
+    /**
+     * Read AppState.pdfBytes into the panel and PDF.js: metadata, then the
+     * document itself, then the page analysis in the background. Used when
+     * a document is opened, and again after its pages have been edited.
+     * @param {number} generation  AppState.analysisGeneration to run under
+     * @returns {Promise<void>}  Throws when the bytes cannot be loaded
+     */
+    async function fillPanel(generation) {
         // Extract metadata
         const meta = await extractMetadata(AppState.pdfBytes);
 
@@ -4228,18 +4254,6 @@
             if (el.className === 'meta-pending') { el.textContent = 'N/A'; el.className = ''; }
           }
         });
-
-      } catch (err) {
-        showError(`Failed to load PDF: ${err.message ?? err}`);
-        // Nothing usable is open now; Present offers the blank page again.
-        AppState.pdfJsDoc = null;
-        document.getElementById('btn-present').disabled = false;
-        for (const id of ['meta-orientation', 'meta-ocr', 'meta-redaction']) {
-          const el = document.getElementById(id);
-          el.textContent = 'N/A';
-          el.className = '';
-        }
-      }
     }
 
     /**
@@ -4915,6 +4929,14 @@
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
       }
+
+      // Pages were edited: bring the panel up to date with the document as
+      // it now is (page count, sizes, orientation, analysis).
+      if (pagesEdited) {
+        pagesEdited = false;
+        pageEditQueue.then(() => fillPanel(++AppState.analysisGeneration))
+          .catch((err) => showError(`Could not refresh the panel: ${err.message ?? err}`));
+      }
     }
 
     // Presenting in a window (see fullscreenPending): the first tap, click
@@ -4961,6 +4983,185 @@
       if (next < 1 || next > AppState.pageCount) return;
       AppState.currentPage = next;
       await showPage(next);
+    }
+
+    // ── PresenterModule — page editing ───────────────────────────
+    //
+    // While presenting: Ctrl+C copies the current page, Ctrl+X cuts it,
+    // Ctrl+V pastes after it and Ctrl+Shift+V before it (the pasted page
+    // becomes the current one), R / Shift+R turn it a quarter clockwise /
+    // counterclockwise. Each edit rewrites the PDF with pdf-lib and reloads
+    // it, so what you see is what Save writes; ink goes with its page —
+    // copied and pasted with it, turned with it. The panel catches up when
+    // presenting ends.
+
+    /**
+     * The copied page: a one-page PDF of it, and its ink at that moment.
+     * @type {{bytes: Uint8Array, strokes: object[], page: number}|null}
+     */
+    let pageClipboard = null;
+
+    /** Set when pages were edited while presenting: the panel is out of date. */
+    let pagesEdited = false;
+
+    /** Edits run one at a time; a key pressed meanwhile waits its turn. */
+    let pageEditQueue = Promise.resolve();
+
+    const copyStrokes = (strokes) => (strokes ?? []).map((st) => ({ ...st, points: st.points.map((pt) => ({ ...pt })) }));
+
+    /**
+     * Rewrite the document: run `edit` on it with pdf-lib, then reload the
+     * result, move ink and screenshots to their pages' new numbers, and show
+     * `edit`'s chosen page.
+     *
+     * @param {(doc: PDFDocument, current: number) => Promise<{
+     *          current: number,                      // page to show after
+     *          mapPage: (n: number) => number|null,  // old page number → new, null if gone
+     *          strokesFor?: Map<number, object[]>,   // ink for new pages, by new number
+     *          message: string }>} edit
+     */
+    function editPages(edit) {
+      pageEditQueue = pageEditQueue.then(async () => {
+        if (!AppState.isPresenting || !AppState.pdfBytes) return;
+        try {
+          const doc = await loadForSaving(AppState.pdfBytes);
+          const result = await edit(doc, AppState.currentPage);
+          if (!result) return;
+          const bytes = pdfHeaderFor(await doc.save({ useObjectStreams: false }), AppState.meta?.pdfXLevel ?? null);
+
+          // Ink and redo history follow their pages.
+          for (const key of ['strokes', 'redoStack']) {
+            const moved = new Map();
+            for (const [n, list] of AppState[key]) {
+              const to = result.mapPage(n);
+              if (to != null && list.length) moved.set(to, list);
+            }
+            AppState[key] = moved;
+          }
+          for (const [n, list] of result.strokesFor ?? []) AppState.strokes.set(n, list);
+
+          // A screenshot of a page that has moved still re-renders the right
+          // page; one whose page is gone or was turned keeps what it captured.
+          for (const shot of AppState.screenshots) {
+            const to = result.mapPage(shot.page);
+            if (to == null) shot.frozen = true;
+            else shot.page = to;
+          }
+
+          AppState.pdfBytes = bytes;
+          pageBuffers.clear();
+          await loadPdf(bytes);
+          pagesEdited = true;
+          AppState.currentPage = Math.max(1, Math.min(result.current, AppState.pageCount));
+          updateSaveButton();
+          await showPage(AppState.currentPage);
+          showCaptureToast(result.message);
+        } catch (err) {
+          showCaptureToast(`Page edit failed: ${err.message ?? err}`);
+          console.error('Page edit failed:', err);
+        }
+      });
+      return pageEditQueue;
+    }
+
+    /** One-page PDF of page `n` (1-based) of `doc`. */
+    async function extractPage(doc, n) {
+      const single = await PDFLib.PDFDocument.create({ updateMetadata: false });
+      const [page] = await single.copyPages(doc, [n - 1]);
+      single.addPage(page);
+      return single.save({ useObjectStreams: false });
+    }
+
+    /** Ctrl+C: copy the current page and its ink. */
+    function copyPage() {
+      return editPages(async (doc, current) => {
+        pageClipboard = {
+          bytes: await extractPage(doc, current),
+          strokes: copyStrokes(AppState.strokes.get(current)),
+          page: current,
+        };
+        showCaptureToast(`Page ${current} copied`);
+        return null;   // nothing changes
+      });
+    }
+
+    /** Ctrl+X: copy the current page, then remove it; the next page takes its number. */
+    function cutPage() {
+      return editPages(async (doc, current) => {
+        const total = doc.getPageCount();
+        if (total <= 1) {
+          showCaptureToast('The only page cannot be cut');
+          return null;
+        }
+        pageClipboard = {
+          bytes: await extractPage(doc, current),
+          strokes: copyStrokes(AppState.strokes.get(current)),
+          page: current,
+        };
+        doc.removePage(current - 1);
+        return {
+          current: Math.min(current, total - 1),
+          mapPage: (n) => (n === current ? null : n > current ? n - 1 : n),
+          message: `Page ${current} cut — ${total - 1} pages`,
+        };
+      });
+    }
+
+    /**
+     * Ctrl+V / Ctrl+Shift+V: paste the copied page after (or before) the
+     * current one; the pasted page becomes current.
+     * @param {boolean} before
+     */
+    function pastePage(before) {
+      return editPages(async (doc, current) => {
+        if (!pageClipboard) {
+          showCaptureToast('Nothing to paste — copy a page with Ctrl+C first');
+          return null;
+        }
+        const source = await PDFLib.PDFDocument.load(pageClipboard.bytes, { updateMetadata: false });
+        const [page] = await doc.copyPages(source, [0]);
+        const at = before ? current : current + 1;          // new page's number
+        doc.insertPage(at - 1, page);
+        return {
+          current: at,
+          mapPage: (n) => (n >= at ? n + 1 : n),
+          strokesFor: new Map([[at, copyStrokes(pageClipboard.strokes)]]),
+          message: `Pasted as page ${at} of ${doc.getPageCount()}`,
+        };
+      });
+    }
+
+    /**
+     * R / Shift+R: turn the current page a quarter clockwise or
+     * counterclockwise (its /Rotate), and its ink with it.
+     * @param {1|-1} direction  1 clockwise, -1 counterclockwise
+     */
+    function rotatePage(direction) {
+      return editPages(async (doc, current) => {
+        const page = doc.getPage(current - 1);
+        const angle = (((page.getRotation().angle + 90 * direction) % 360) + 360) % 360;
+        page.setRotation(PDFLib.degrees(angle));
+        // Ink points are pixels of the canvas they were drawn on; turning the
+        // page swaps that canvas's width and height.
+        const turned = (AppState.strokes.get(current) ?? []).map((st) => {
+          const w = st.canvasWidth, h = st.canvasHeight;
+          return {
+            ...st,
+            canvasWidth: h,
+            canvasHeight: w,
+            points: st.points.map((pt) => (direction === 1
+              ? { x: h - pt.y, y: pt.x }
+              : { x: pt.y, y: w - pt.x })),
+          };
+        });
+        return {
+          current,
+          // The page keeps its number; its screenshots keep what they show.
+          mapPage: (n) => (n === current ? null : n),
+          strokesFor: new Map(turned.length ? [[current, turned]] : []),
+          message: `Page ${current} turned ${direction === 1 ? 'clockwise' : 'counterclockwise'} (${angle}°)`,
+        };
+      });
     }
 
     // ── PresenterModule — keyboard shortcuts ─────────────────────
@@ -5060,6 +5261,8 @@
       Z          : () => redo(),
       s          : () => captureScreenshot(pdfCanvas, annotationCanvas),
       S          : () => captureScreenshot(pdfCanvas, annotationCanvas),
+      r          : () => rotatePage(1),
+      R          : () => rotatePage(-1),
       // 1…9, 0: ink colour (top row and numeric keypad alike).
       ...Object.fromEntries(Object.keys(INK_PALETTE).map((k) => [k, () => selectInk(k)])),
     };
@@ -5084,7 +5287,23 @@
         return;
       }
 
-      // While presenting: run the matching shortcut action.
+      // While presenting: Ctrl (⌘ on a Mac) with C, X or V edits pages.
+      if (event.ctrlKey || event.metaKey) {
+        const key = event.key.toLowerCase();
+        const edit = key === 'c' ? copyPage
+          : key === 'x' ? cutPage
+          : key === 'v' ? () => pastePage(event.shiftKey)
+          : null;
+        if (edit) {
+          event.preventDefault();
+          edit();
+        }
+        // Other Ctrl combinations are the browser's (Ctrl+S must not take
+        // a screenshot, Ctrl+R must not rotate).
+        return;
+      }
+
+      // Otherwise run the matching shortcut action.
       const action = SHORTCUT_ACTIONS[event.key];
       if (action) {
         event.preventDefault();
@@ -5389,7 +5608,12 @@
         const strokes = (AppState.strokes.get(page) ?? [])
           .map((st) => ({ ...st, points: st.points.slice() }));
         const inkScale = annCv.width / parseFloat(annCv.style.width || annCv.width);
-        entry = { page, blob, width: w, height: h, strokes, inkScale };
+        entry = { page, blob, width: w, height: h, strokes, inkScale, screenDpi: null };
+        // Its resolution as shown, measured now: the page may be cut or turned later.
+        const captured = entry;
+        AppState.pdfJsDoc?.getPage(page)
+          .then((pg) => { captured.screenDpi = dpiOf(w, pg.getViewport({ scale: 1 }).width); })
+          .catch(() => {});
         AppState.screenshots.push(entry);
         updateScreenshotButton();
         showCaptureToast(
@@ -6406,9 +6630,10 @@
      * @returns {Promise<{blob: Blob, dpi: number}>}
      */
     async function screenshotAt(shot, choice) {
-      if (choice === 'screen') {
-        const page = await AppState.pdfJsDoc.getPage(shot.page);
-        const dpi = dpiOf(shot.width, page.getViewport({ scale: 1 }).width);
+      // A shot whose page was cut or turned since keeps what it captured.
+      if (choice === 'screen' || shot.frozen) {
+        const dpi = shot.screenDpi ??
+          dpiOf(shot.width, (await AppState.pdfJsDoc.getPage(shot.page)).getViewport({ scale: 1 }).width);
         return { blob: await setPngDpi(await shot.blob, dpi), dpi };
       }
       let dpi = Number(choice);

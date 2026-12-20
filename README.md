@@ -230,6 +230,10 @@ look it shares with Clark Nova's **CN**.
 | `E` | Erase all annotations on the page |
 | `U` / `Z` | Undo / redo the last stroke |
 | `S` | Capture a screenshot onto the download stack |
+| `R` / `Shift+R` | Turn the page clockwise / counterclockwise |
+| `Ctrl+C` | Copy the page (with its ink) |
+| `Ctrl+X` | Cut the page; the next one takes its place |
+| `Ctrl+V` / `Ctrl+Shift+V` | Paste the copied page after / before this one; it becomes the current page |
 | `1`–`9`, `0` | Ink colour: the rainbow 1 red, 2 orange, 3 yellow, 4 green, 5 light blue, 6 blue, 7 violet; then 8 grey, 9 black, 0 white (remembered) |
 
 **Touch** — the black margin around the slide carries the same actions, so a
