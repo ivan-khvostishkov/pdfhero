@@ -230,7 +230,7 @@ look it shares with Clark Nova's **CN**.
 | `E` | Erase all annotations on the page |
 | `U` / `Z` | Undo / redo the last stroke |
 | `S` | Capture a screenshot onto the download stack |
-| `M` (or `L`) | Magnifier on / off: press on the slide for a 3× lens, sharp and with your ink; drag to move it, release to hide it. Nothing is drawn meanwhile |
+| `M` | Magnifier on / off: press on the slide for a 3× lens, sharp and with your ink; drag to move it, release to hide it. Nothing is drawn meanwhile |
 | `R` / `Shift+R` | Turn the page clockwise / counterclockwise |
 | `Ctrl+C` | Copy the page (with its ink) |
 | `Ctrl+X` | Cut the page; the next one takes its place |

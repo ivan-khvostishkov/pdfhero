@@ -738,7 +738,7 @@
         <div class="shortcut-row"><span class="shortcut-key">E</span><span>Erase all annotations</span></div>
         <div class="shortcut-row"><span class="shortcut-key">U / Z</span><span>Undo / redo last stroke</span></div>
         <div class="shortcut-row"><span class="shortcut-key">S</span><span>Capture screenshot (adds to the download stack)</span></div>
-        <div class="shortcut-row"><span class="shortcut-key">M</span><span>Magnifier on / off: press on the slide to see it 3× closer (L works too)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">M</span><span>Magnifier on / off: press on the slide to see it 3× closer</span></div>
         <div class="shortcut-row"><span class="shortcut-key">R / Shift+R</span><span>Turn the page clockwise / counterclockwise</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+C</span><span>Copy the page</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+X</span><span>Cut the page (the next one takes its place)</span></div>
@@ -5281,8 +5281,6 @@
       R          : () => rotatePage(-1),
       m          : () => toggleLensMode(),
       M          : () => toggleLensMode(),
-      l          : () => toggleLensMode(),
-      L          : () => toggleLensMode(),
       // 1…9, 0: ink colour (top row and numeric keypad alike).
       ...Object.fromEntries(Object.keys(INK_PALETTE).map((k) => [k, () => selectInk(k)])),
     };
@@ -5383,7 +5381,7 @@
 
     // ── PresenterModule — magnifier ──────────────────────────────
     //
-    // M (or L) switches the pointer between drawing (crosshair: dragging
+    // M switches the pointer between drawing (crosshair: dragging
     // draws ink) and the magnifier (a small magnifying-glass cursor: nothing
     // is drawn). With the magnifier, pressing on the slide hides the cursor
     // and shows a round lens with the page under the pointer at 3× — rendered
@@ -5501,7 +5499,7 @@
       document.getElementById('lens').hidden = true;
     }
 
-    /** M / L: switch between drawing and the magnifier. */
+    /** M: switch between drawing and the magnifier. */
     function toggleLensMode() {
       lensMode = !lensMode;
       if (!lensMode) hideLens();
