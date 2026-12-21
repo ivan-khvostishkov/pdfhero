@@ -707,7 +707,7 @@
         <option value="600">600 dpi</option>
         <option value="1200">1200 dpi</option>
       </select>
-      <button id="btn-download-screenshots" disabled>Download screenshots</button>
+      <button id="btn-download-screenshots" disabled>Save screenshots</button>
     </div>
 
 
@@ -5713,8 +5713,8 @@
       const btn = document.getElementById('btn-download-screenshots');
       btn.disabled = count === 0;
       btn.textContent = count === 0
-        ? 'Download screenshots'
-        : `Download screenshots (${count})`;
+        ? 'Save screenshots'
+        : `Save screenshots (${count})`;
     }
 
     /** @type {number|null} setTimeout handle for hiding #capture-toast */
