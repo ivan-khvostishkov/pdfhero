@@ -208,6 +208,19 @@
       color: #888;
     }
 
+    /* Phones: give the values the width — a narrower label column in
+       smaller type (two-word labels may wrap within it) and less padding. */
+    @media (max-width: 520px) {
+      #metadata-panel { padding: 10px 12px; font-size: 0.84rem; }
+      .meta-row { gap: 8px; }
+      .meta-label {
+        flex: 0 0 82px;
+        min-width: 0;
+        font-size: 0.78rem;
+        line-height: 1.3;
+      }
+    }
+
     /* Redaction findings: a warning when masked text is still recoverable. */
     .meta-warn { color: #ff6b6b; font-weight: 600; }
     .meta-pending { color: #888; font-style: italic; }
