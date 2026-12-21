@@ -4096,7 +4096,7 @@
           ? `Yes (all ${plural(a.ocr, 'page')})`
           : `Yes (${a.ocr} of ${plural(a.scanned || a.pagesAnalysed, a.scanned ? 'scanned page' : 'page')})`;
       } else if (a.scanned > 0) {
-        ocrText = `No — ${plural(a.scanned, 'scanned page')} without a text layer`;
+        ocrText = `No — ${plural(a.scanned, 'scanned page')} without text`;
       } else if (a.textPages > 0) {
         ocrText = 'No — born-digital text, nothing to OCR';
       } else {
