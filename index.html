@@ -208,18 +208,6 @@
       color: #888;
     }
 
-    /* Viewport row — a browser/window property, not PDF metadata. Set apart. */
-    .meta-row.meta-viewport-row {
-      background: #0f2a4a;
-      border-left: 3px solid #4a9ede;
-      border-radius: 4px;
-      padding: 4px 8px;
-      margin-bottom: 8px;
-    }
-
-    .meta-row.meta-viewport-row .meta-label { color: #7fbce8; }
-    .meta-row.meta-viewport-row #meta-viewport { color: #cfe6f8; font-weight: 600; }
-
     /* Redaction findings: a warning when masked text is still recoverable. */
     .meta-warn { color: #ff6b6b; font-weight: 600; }
     .meta-pending { color: #888; font-style: italic; }
@@ -663,7 +651,6 @@
     <!-- Metadata panel (always visible) -->
     <div id="metadata-panel" role="region" aria-label="PDF metadata">
       <span class="meta-filename" id="meta-filename">No file selected</span>
-      <div class="meta-row meta-viewport-row"><span class="meta-label">Viewport size</span><span id="meta-viewport"></span></div>
       <div class="meta-row"><span class="meta-label">File size</span><span id="meta-file-size"></span></div>
       <div class="meta-row"><span class="meta-label">PDF version</span><span id="meta-pdf-version"></span></div>
       <div class="meta-row"><span class="meta-label">Document size</span><span id="meta-size"></span></div>
@@ -4178,12 +4165,10 @@
         // Populate metadata panel
         const showSize = (w, h) => {
           document.getElementById('meta-size').textContent = (w != null && h != null)
-            ? `${w} × ${h} pt · ${Math.round(w / 72 * 300)} × ${Math.round(h / 72 * 300)} px at 300 dpi`
+            ? `${w} × ${h} pt · ${Math.round(w / 72 * 300)} × ${Math.round(h / 72 * 300)} px @ 300 dpi`
             : 'N/A';
         };
         showSize(meta.width, meta.height);
-        document.getElementById('meta-viewport').textContent =
-          `${window.innerWidth} × ${window.innerHeight}`;
         document.getElementById('meta-page-count').textContent =
           meta.pageCount != null ? String(meta.pageCount) : 'N/A';
         document.getElementById('meta-file-size').textContent =
@@ -6651,8 +6636,10 @@
       const doc = AppState.pdfJsDoc;
       const screenOpt = select.querySelector('option[value="screen"]');
       const originalOpt = select.querySelector('option[value="original"]');
+      // The window's size in CSS pixels: what presenting fits the page into.
+      const size = `${window.innerWidth}×${window.innerHeight}`;
       if (!doc) {
-        screenOpt.textContent = 'Screen';
+        screenOpt.textContent = `Screen ${size}`;
         originalOpt.textContent = 'Original';
         return;
       }
@@ -6660,7 +6647,7 @@
         const page = await doc.getPage(1);
         const { width, height } = page.getViewport({ scale: 1 });
         const fit = Math.min(window.innerWidth / width, window.innerHeight / height);
-        screenOpt.textContent = `Screen ~${Math.round(fit * 72)} dpi`;
+        screenOpt.textContent = `Screen ${size} ~${Math.round(fit * 72)} dpi`;
       } catch { /* keep the old label */ }
       if (originalDpis) {
         const found = [...new Set(originalDpis.filter((d) => d != null))];
@@ -6890,13 +6877,9 @@
 
     document.getElementById('btn-download-screenshots').addEventListener('click', downloadScreenshots);
 
-    // Show the current viewport size immediately (other fields stay empty until a file loads)
-    function updateViewportSize() {
-      document.getElementById('meta-viewport').textContent =
-        `${window.innerWidth} × ${window.innerHeight}`;
-    }
-    updateViewportSize();
-    window.addEventListener('resize', updateViewportSize);
+    // The Screen option names the window's size (it is what a screenshot
+    // captures), from the start and whenever the window changes.
+    updateDpiLabels(null);
     window.addEventListener('resize', () => { if (!AppState.isPresenting) updateDpiLabels(null); });
 
     // Initialise pdfcpu WASM at startup (non-blocking; files wait for it)

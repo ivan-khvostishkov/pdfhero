@@ -106,10 +106,9 @@ and document properties — before you find out on stage:
 
 | | |
 |---|---|
-| **Viewport size** | the pixel size PDFhero will actually render into |
 | **File size** | |
 | **PDF version** | from the header, or the catalog's `/Version` when newer |
-| **Document size** | page geometry, in PDF points, and its pixel size at 300 dpi for reference |
+| **Document size** | page geometry, in PDF points, and its pixel size @ 300 dpi for reference |
 | **Page count** | |
 | **Orientation** | portrait vs landscape page counts (with `/Rotate` applied) and the page proportions, e.g. 16:9 |
 | **Creator** | the application the document was made in |
