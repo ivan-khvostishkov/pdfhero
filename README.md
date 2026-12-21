@@ -114,8 +114,8 @@ and document properties — before you find out on stage:
 | **Creator** | the application the document was made in |
 | **Producer** | the software that wrote the PDF |
 | **Created / Modified** | the document's dates, and its author |
-| **Embedded images** | image objects stored in the file (soft masks not counted twice) |
-| **OCR text layer** | whether scanned pages carry searchable text |
+| **Images** | image objects stored in the file (soft masks not counted twice) |
+| **OCR** | whether scanned pages carry searchable text |
 | **Redactions** | blacked-out content, and what kind — see below |
 | **PDF/X level** | e.g. PDF/X-4 — the standard the file claims |
 | **Output intent** | the rendering condition the colours are defined against |
