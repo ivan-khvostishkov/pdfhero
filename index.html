@@ -359,7 +359,15 @@
 
     /* Right end of the present row: the screenshot resolution, then the
        download it applies to. */
-    #present-controls #screenshot-dpi { margin-left: auto; }
+    /* "/ 5 pages @" between the page field and the resolution. */
+    #page-total {
+      color: #aaa;
+      font-size: 0.9rem;
+      white-space: nowrap;
+    }
+
+    /* Right end of the present row: saving the screenshots. */
+    #present-controls #btn-download-screenshots { margin-left: auto; }
 
     #btn-download-screenshots:not(:disabled):hover { background: #1a4a7a; }
 
@@ -711,10 +719,13 @@
     <div id="present-controls">
       <button id="btn-present" aria-keyshortcuts="P"
               title="Present as a hero (P) — with nothing open, a blank A4 page to draw on">Present as a hero</button>
-      <label for="start-page-input">Start page:</label>
-      <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
-      <select id="screenshot-dpi" aria-label="Screenshot resolution"
-              title="Resolution of downloaded screenshots: as seen on screen, the document's original, or a fixed dpi (pages are re-rendered, up or down)">
+      <input type="number" id="start-page-input" value="1" min="1" aria-label="Page to present from" />
+      <!-- Pages in the document, as the first metadata row counts them, and
+           the resolution every page is rendered at — on screen and in
+           screenshots alike. -->
+      <span id="page-total">/ 1 page @</span>
+      <select id="screenshot-dpi" aria-label="Rendering resolution"
+              title="Resolution pages are rendered at, for presenting and screenshots alike: the screen's own pixels, the document's original resolution, or a fixed dpi">
         <option value="screen" selected>Screen</option>
         <option value="original">Original</option>
         <option value="72">72 dpi</option>
@@ -3469,6 +3480,12 @@
      * @param {Uint8Array} pdfBytes
      * @returns {Promise<PDFDocumentProxy>}
      */
+    /** "/ 5 pages @" beside the page field; a blank whiteboard is 1 page. */
+    function updatePageTotal() {
+      const n = AppState.pdfJsDoc ? AppState.pageCount : 1;
+      document.getElementById('page-total').textContent = `/ ${n} page${n === 1 ? '' : 's'} @`;
+    }
+
     async function loadPdf(pdfBytes) {
       try {
         const doc = await pdfjsLib.getDocument({ data: new Uint8Array(pdfBytes) }).promise;
@@ -3476,6 +3493,7 @@
         AppState.pageCount = doc.numPages;
         // Update the max value of start-page-input now that we know page count
         document.getElementById('start-page-input').max = doc.numPages;
+        updatePageTotal();
         return doc;
       } catch (err) {
         showError(`Failed to load PDF: ${err.message ?? err}`);
@@ -3513,7 +3531,13 @@
      * @returns {string}
      */
     function bufferKey() {
-      return `${AppState.pdfJsDoc?.fingerprints?.[0] ?? ''}|${window.innerWidth}x${window.innerHeight}`;
+      return `${AppState.pdfJsDoc?.fingerprints?.[0] ?? ''}|${window.innerWidth}x${window.innerHeight}` +
+             `@${window.devicePixelRatio || 1}|${renderDpiChoice()}`;
+    }
+
+    /** The resolution picked beside the page counter: "screen", "original" or a dpi. */
+    function renderDpiChoice() {
+      return document.getElementById('screenshot-dpi').value;
     }
 
     /**
@@ -3529,54 +3553,71 @@
     }
 
     /**
-     * Render a page into an off-screen canvas the size it is shown at.
+     * Render a page into an off-screen canvas at the resolution picked beside
+     * the page counter — the very image a screenshot saves:
      *
-     * The page is rendered at 3× and scaled down through an <img>, whose
-     * downscaling is smoother than a canvas's — all of it off-screen.
+     *  - screen: the screen's own pixels (device pixels, 1:1), so the
+     *    browser does no scaling at all;
+     *  - original: the resolution of the page's largest image (72 dpi for a
+     *    page with none);
+     *  - a dpi: the page at that resolution.
+     *
+     * The canvas is then shown at the size that fits the screen, and the
+     * browser scales it there on the GPU, as part of compositing: down for a
+     * high dpi (crisp), up for a low one (visibly pixelated — showPage turns
+     * off smoothing then, so what is on screen is what the pixels are). There
+     * is no other resolution behind the scenes.
+     *
+     * A canvas bigger than the browser allows is rendered at the largest
+     * resolution that fits.
      *
      * @param {PDFDocumentProxy} doc
      * @param {number} pageNum  1-based
-     * @returns {Promise<HTMLCanvasElement>}
+     * @returns {Promise<{canvas: HTMLCanvasElement, cssWidth: number,
+     *                    cssHeight: number, dpi: number, widthPt: number}>}
      */
     async function renderPageBuffer(doc, pageNum) {
       const page = await doc.getPage(pageNum);
-      const baseViewport = page.getViewport({ scale: 1.0 });
-      const displayScale = Math.min(window.innerWidth / baseViewport.width,
-                                    window.innerHeight / baseViewport.height);
-      const viewport = page.getViewport({ scale: displayScale * 3.0 });
+      const base = page.getViewport({ scale: 1.0 });            // points, /Rotate applied
+      const fit = Math.min(window.innerWidth / base.width, window.innerHeight / base.height);
+      const cssWidth = Math.round(base.width * fit);
+      const cssHeight = Math.round(base.height * fit);
+      const dpr = window.devicePixelRatio || 1;
 
-      const tempCanvas = document.createElement('canvas');
-      tempCanvas.width = viewport.width;
-      tempCanvas.height = viewport.height;
-      await page.render({
-        canvasContext: tempCanvas.getContext('2d', { alpha: false }),
-        viewport,
-        intent: 'display',
-      }).promise;
+      const choice = renderDpiChoice();
+      let scale;                                                // canvas pixels per point
+      if (choice === 'screen') scale = fit * dpr;
+      else if (choice === 'original') scale = ((await pageOriginalDpi(page)) ?? 72) / 72;
+      else scale = Number(choice) / 72;
+      const limit = Math.min(1,
+        MAX_CANVAS_SIDE / (base.width * scale), MAX_CANVAS_SIDE / (base.height * scale),
+        Math.sqrt(MAX_CANVAS_AREA / (base.width * base.height * scale * scale)));
+      scale *= limit;
 
-      const img = new Image();
-      await new Promise((resolve, reject) => {
-        img.onload = resolve;
-        img.onerror = reject;
-        img.src = tempCanvas.toDataURL('image/png');
-      });
-      tempCanvas.width = tempCanvas.height = 0;   // release the 3× bitmap
-
-      const buffer = document.createElement('canvas');
-      buffer.width = Math.round(baseViewport.width * displayScale);
-      buffer.height = Math.round(baseViewport.height * displayScale);
-      const ctx = buffer.getContext('2d', { alpha: false });
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, buffer.width, buffer.height);
-      return buffer;
+      for (let attempt = 0; ; attempt++, scale /= 2) {
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d', { alpha: false });
+        try {
+          if (!ctx) throw new Error('canvas too large');
+          await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+          const dpi = dpiOf(canvas.width, base.width);
+          if (attempt > 0 || limit < 1) console.warn(`[PDFhero] page ${pageNum} rendered at ${dpi} dpi, the most this browser allows`);
+          return { canvas, cssWidth, cssHeight, dpi, widthPt: base.width };
+        } catch (err) {
+          canvas.width = canvas.height = 0;
+          if (attempt >= 3) throw err;
+        }
+      }
     }
 
     /**
      * The buffer for a page: a finished or in-flight one if it is still
      * current, otherwise a new render.
      * @param {number} pageNum
-     * @returns {Promise<HTMLCanvasElement>}
+     * @returns {ReturnType<typeof renderPageBuffer>}
      */
     function getPageBuffer(pageNum) {
       const key = bufferKey();
@@ -3612,12 +3653,20 @@
       if (generation !== showGeneration || !AppState.isPresenting) return;
 
       // ── The swap: nothing below awaits, so no frame shows a cleared canvas.
-      pdfCanvas.width = buffer.width;
-      pdfCanvas.height = buffer.height;
-      pdfCanvas.style.width = `${buffer.width}px`;
-      pdfCanvas.style.height = `${buffer.height}px`;
-      pdfCanvas.getContext('2d', { alpha: false }).drawImage(buffer, 0, 0);
-      syncAnnotationCanvasSize();
+      // The canvas holds the page at its rendered resolution and is shown at
+      // the size that fits; the browser scales it.
+      const { canvas, cssWidth, cssHeight, dpi, widthPt } = buffer;
+      pdfCanvas.width = canvas.width;
+      pdfCanvas.height = canvas.height;
+      pdfCanvas.style.width = `${cssWidth}px`;
+      pdfCanvas.style.height = `${cssHeight}px`;
+      // Enlarged pixels are shown as pixels: smoothing would hide what a
+      // low resolution looks like.
+      const enlarged = canvas.width < cssWidth * (window.devicePixelRatio || 1) - 1;
+      pdfCanvas.style.imageRendering = enlarged ? 'pixelated' : '';
+      pdfCanvas.getContext('2d', { alpha: false }).drawImage(canvas, 0, 0);
+      AppState.render = { page: pageNum, dpi, widthPt, pixels: canvas.width * canvas.height };
+      syncAnnotationCanvasSize(cssWidth, cssHeight);
       redrawCanvas(annotationCanvas.getContext('2d'));
 
       // In the background: a page turn waits for its swap, never for this.
@@ -3636,6 +3685,9 @@
       for (const n of pageBuffers.keys()) {
         if (Math.abs(n - pageNum) > 1) pageBuffers.delete(n);
       }
+      // At very high resolutions three pages at once is too much memory:
+      // render neighbours only when turned to.
+      if ((AppState.render?.pixels ?? 0) > 20e6) return;
       for (const n of [pageNum + 1, pageNum - 1]) {
         if (n < 1 || n > AppState.pageCount) continue;
         if (generation !== showGeneration || !AppState.isPresenting) return;
@@ -4865,15 +4917,20 @@
     const presenterSection = document.getElementById('presenter');
     const landingSection   = document.getElementById('landing');
 
-    /** Match annotation canvas size to the PDF canvas. */
-    function syncAnnotationCanvasSize() {
-      // Match the internal resolution
-      annotationCanvas.width  = pdfCanvas.width;
-      annotationCanvas.height = pdfCanvas.height;
-
-      // Match the CSS display size
-      annotationCanvas.style.width = pdfCanvas.style.width;
-      annotationCanvas.style.height = pdfCanvas.style.height;
+    /**
+     * Size the ink canvas over the slide: the slide's display size, at the
+     * screen's own pixels — independent of the page's rendered resolution,
+     * so drawing stays as quick at 1200 dpi as at 72. Ink is kept as vectors
+     * and drawn at full resolution into screenshots and saved PDFs.
+     * @param {number} cssWidth
+     * @param {number} cssHeight
+     */
+    function syncAnnotationCanvasSize(cssWidth, cssHeight) {
+      const dpr = window.devicePixelRatio || 1;
+      annotationCanvas.width  = Math.round(cssWidth * dpr);
+      annotationCanvas.height = Math.round(cssHeight * dpr);
+      annotationCanvas.style.width = `${cssWidth}px`;
+      annotationCanvas.style.height = `${cssHeight}px`;
 
       // Enable smoothing on annotation canvas too
       const ctx = annotationCanvas.getContext('2d');
@@ -5093,12 +5150,11 @@
           }
           for (const [n, list] of result.strokesFor ?? []) AppState.strokes.set(n, list);
 
-          // A screenshot of a page that has moved still re-renders the right
-          // page; one whose page is gone or was turned keeps what it captured.
+          // Screenshots keep what they captured; one whose page moved is
+          // renamed after its new number.
           for (const shot of AppState.screenshots) {
             const to = result.mapPage(shot.page);
-            if (to == null) shot.frozen = true;
-            else shot.page = to;
+            if (to != null) shot.page = to;
           }
 
           AppState.pdfBytes = bytes;
@@ -5472,7 +5528,7 @@
         const page = await AppState.pdfJsDoc.getPage(AppState.currentPage);
         const base = page.getViewport({ scale: 1 });
         const dpr = window.devicePixelRatio || 1;
-        let scale = (pdfCanvas.width / base.width) * LENS_ZOOM * dpr;
+        let scale = (parseFloat(pdfCanvas.style.width) / base.width) * LENS_ZOOM * dpr;
         // Stay within what a browser will hold in one canvas.
         const fit = Math.min(1, 16000 / (base.width * scale), 16000 / (base.height * scale),
                              Math.sqrt(40e6 / (base.width * base.height * scale * scale)));
@@ -5788,8 +5844,12 @@
       // takes its place in the stack immediately, so holding S down cannot
       // reorder the stack if one encode finishes ahead of an earlier one.
       const page = AppState.currentPage;
-      /** @type {{page:number, blob:Promise<Blob>, width:number, height:number,
-       *          strokes:object[], inkScale:number}|null} */
+      const dpi = AppState.render?.page === page ? AppState.render.dpi : 72;
+      /** The page's ink drawn as vectors at the slide's rendered resolution. */
+      const drawInk = (ctx) => {
+        for (const stroke of AppState.strokes.get(page) ?? []) drawStroke(ctx, stroke);
+      };
+      /** @type {{page:number, blob:Promise<Blob>, width:number, height:number, dpi:number}|null} */
       let entry = null;
 
       try {
@@ -5801,7 +5861,7 @@
           const offscreen = new OffscreenCanvas(w, h);
           const ctx = offscreen.getContext('2d');
           ctx.drawImage(pdfCv, 0, 0);
-          ctx.drawImage(annCv, 0, 0);
+          drawInk(ctx);
           blob = offscreen.convertToBlob({ type: 'image/png' });
         } else {
           // Fallback for older browsers
@@ -5810,7 +5870,7 @@
           tmp.height = h;
           const ctx = tmp.getContext('2d');
           ctx.drawImage(pdfCv, 0, 0);
-          ctx.drawImage(annCv, 0, 0);
+          drawInk(ctx);
           // toBlob reports failure as a null argument rather than throwing.
           blob = new Promise((resolve, reject) => {
             tmp.toBlob(
@@ -5820,17 +5880,9 @@
           });
         }
 
-        // The ink is copied, not referenced: drawing on after the capture
-        // must not change a screenshot that is re-rendered at another dpi.
-        const strokes = (AppState.strokes.get(page) ?? [])
-          .map((st) => ({ ...st, points: st.points.slice() }));
-        const inkScale = annCv.width / parseFloat(annCv.style.width || annCv.width);
-        entry = { page, blob, width: w, height: h, strokes, inkScale, screenDpi: null };
-        // Its resolution as shown, measured now: the page may be cut or turned later.
-        const captured = entry;
-        AppState.pdfJsDoc?.getPage(page)
-          .then((pg) => { captured.screenDpi = dpiOf(w, pg.getViewport({ scale: 1 }).width); })
-          .catch(() => {});
+        // The screenshot is the slide exactly as rendered: its pixels, at the
+        // resolution chosen for rendering.
+        entry = { page, blob, width: w, height: h, dpi };
         AppState.screenshots.push(entry);
         updateScreenshotButton();
         showCaptureToast(
@@ -6651,13 +6703,13 @@
       }
     }
 
-    // ── Screenshot resolution ─────────────────────────────────────
+    // ── Rendering resolution and screenshots ─────────────────────
     //
-    // A screenshot is captured at the size the slide had on screen. The
-    // resolution picker beside the download button can override that: each
-    // page is then rendered afresh by PDF.js at the chosen dpi — up or down —
-    // with the ink captured alongside it redrawn on top at the same scale, so
-    // vector pages stay sharp rather than being stretched pixels.
+    // The resolution picker beside the page counter decides how many pixels
+    // every page is rendered at (see renderPageBuffer): presenting shows that
+    // image scaled to the screen, and a screenshot saves that same image,
+    // with its ink drawn on at full resolution and the dpi written into the
+    // PNG.
 
     /** Fixed resolutions offered after "Screen" and "Original". */
     const SCREENSHOT_DPIS = [72, 96, 150, 203, 300, 600, 1200];
@@ -6694,8 +6746,9 @@
       const doc = AppState.pdfJsDoc;
       const screenOpt = select.querySelector('option[value="screen"]');
       const originalOpt = select.querySelector('option[value="original"]');
-      // The window's size in CSS pixels: what presenting fits the page into.
-      const size = `${window.innerWidth}×${window.innerHeight}`;
+      // The screen's own pixels: what "screen" renders at, 1:1.
+      const dpr = window.devicePixelRatio || 1;
+      const size = `${Math.round(window.innerWidth * dpr)}×${Math.round(window.innerHeight * dpr)}`;
       if (!doc) {
         screenOpt.textContent = `Screen ${size}`;
         originalOpt.textContent = 'Original';
@@ -6705,7 +6758,7 @@
         const page = await doc.getPage(1);
         const { width, height } = page.getViewport({ scale: 1 });
         const fit = Math.min(window.innerWidth / width, window.innerHeight / height);
-        screenOpt.textContent = `Screen ${size} ~${Math.round(fit * 72)} dpi`;
+        screenOpt.textContent = `Screen ${size} ~${Math.round(fit * 72 * dpr)} dpi`;
       } catch { /* keep the old label */ }
       if (originalDpis) {
         const found = [...new Set(originalDpis.filter((d) => d != null))];
@@ -6775,92 +6828,13 @@
     }
 
     /**
-     * Render one captured screenshot again at `dpi`: the page by PDF.js, then
-     * the ink it was captured with, scaled from the canvas it was drawn on.
-     *
-     * When the browser cannot hold a canvas that large the resolution is
-     * lowered until it can, and the dpi actually used is returned.
-     *
-     * @param {{page:number, strokes:object[], inkScale:number}} shot
-     * @param {number} dpi
-     * @returns {Promise<{blob: Blob, dpi: number}>}
-     */
-    async function renderScreenshotAt(shot, dpi) {
-      const page = await AppState.pdfJsDoc.getPage(shot.page);
-      const base = page.getViewport({ scale: 1 });
-      let scale = dpi / 72;
-      const fits = Math.min(
-        MAX_CANVAS_SIDE / (base.width * scale),
-        MAX_CANVAS_SIDE / (base.height * scale),
-        Math.sqrt(MAX_CANVAS_AREA / (base.width * base.height * scale * scale)),
-      );
-      if (fits < 1) scale *= fits;
-
-      for (let attempt = 0; attempt < 4; attempt++, scale /= 2) {
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(viewport.width);
-        canvas.height = Math.round(viewport.height);
-        const ctx = canvas.getContext('2d', { alpha: false });
-        try {
-          if (!ctx) throw new Error('canvas too large');
-          await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
-          for (const stroke of shot.strokes) {
-            const pts = stroke.points;
-            if (pts.length < 2) continue;
-            const fx = canvas.width / stroke.canvasWidth;
-            const fy = canvas.height / stroke.canvasHeight;
-            ctx.save();
-            ctx.strokeStyle = stroke.color;
-            ctx.lineWidth = (stroke.lineWidth || 3) * shot.inkScale * fx;
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            ctx.beginPath();
-            ctx.moveTo(pts[0].x * fx, pts[0].y * fy);
-            for (let i = 1; i < pts.length - 1; i++) {
-              ctx.quadraticCurveTo(pts[i].x * fx, pts[i].y * fy,
-                                   (pts[i].x + pts[i + 1].x) / 2 * fx,
-                                   (pts[i].y + pts[i + 1].y) / 2 * fy);
-            }
-            ctx.lineTo(pts[pts.length - 1].x * fx, pts[pts.length - 1].y * fy);
-            ctx.stroke();
-            ctx.restore();
-          }
-          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-          if (!blob) throw new Error('PNG encoding failed');
-          const used = dpiOf(canvas.width, base.width);
-          if (used < dpi) console.warn(`[PDFhero] page ${shot.page}: ${dpi} dpi is too large for this browser, saved at ${used} dpi`);
-          return { blob, dpi: used };
-        } catch (err) {
-          if (attempt === 3) throw err;
-        } finally {
-          canvas.width = canvas.height = 0;   // release the bitmap now
-          page.cleanup();
-        }
-      }
-      throw new Error('render failed');
-    }
-
-    /**
-     * The PNG for one screenshot at the resolution picked beside the download
-     * button, with that resolution written into the file.
+     * The PNG for one screenshot: the slide exactly as it was rendered when
+     * captured, with that resolution written into the file.
      * @param {object} shot  An AppState.screenshots entry
-     * @param {string} choice  "screen", "original" or a dpi
      * @returns {Promise<{blob: Blob, dpi: number}>}
      */
-    async function screenshotAt(shot, choice) {
-      // A shot whose page was cut or turned since keeps what it captured.
-      if (choice === 'screen' || shot.frozen) {
-        const dpi = shot.screenDpi ??
-          dpiOf(shot.width, (await AppState.pdfJsDoc.getPage(shot.page)).getViewport({ scale: 1 }).width);
-        return { blob: await setPngDpi(await shot.blob, dpi), dpi };
-      }
-      let dpi = Number(choice);
-      if (choice === 'original') {
-        dpi = (await pageOriginalDpi(await AppState.pdfJsDoc.getPage(shot.page))) ?? 72;
-      }
-      const rendered = await renderScreenshotAt(shot, dpi);
-      return { blob: await setPngDpi(rendered.blob, rendered.dpi), dpi: rendered.dpi };
+    async function screenshotAt(shot) {
+      return { blob: await setPngDpi(await shot.blob, shot.dpi), dpi: shot.dpi };
     }
 
     /**
@@ -6898,14 +6872,12 @@
 
       const base = AppState.originalFileName ?? 'document';
       const btn = document.getElementById('btn-download-screenshots');
-      const choice = document.getElementById('screenshot-dpi').value;
 
       // Guard against a second click mid-run queueing a duplicate batch.
       btn.disabled = true;
       try {
         for (let i = 0; i < shots.length; i++) {
-          if (choice !== 'screen') btn.textContent = `Rendering ${i + 1}/${shots.length}…`;
-          const { blob, dpi } = await screenshotAt(shots[i], choice);
+          const { blob, dpi } = await screenshotAt(shots[i]);
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;

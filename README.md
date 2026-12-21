@@ -88,15 +88,17 @@ nothing on the critical path that can drop the deck mid-sentence.
   not a flattened screenshot — respecting the page's CropBox and `/Rotate`, so
   the ink lands where you drew it and stays sharp at any zoom.
 - **Screenshots.** `S` (or a long press) captures the slide with its ink as a
-  PNG onto a stack; download the whole stack at the end, each file named with
-  its capture order, page number and resolution so they sort the way you
-  presented. The picker beside the download button sets the resolution:
-  **Screen** (as seen — what you captured), **Original** (the resolution of the
-  page's images, 72 dpi for vector pages), or a fixed 72, 96, 150, 203, 300,
-  600 or 1200 dpi. Anything but Screen re-renders the page, up or down, with
-  your ink redrawn at the same scale, so vector slides stay sharp. The dpi is
-  written into each PNG, so image editors and print dialogs open it at its
-  real size.
+  PNG onto a stack; **Save screenshots** writes the whole stack, each file named
+  with its capture order, page number and resolution so they sort the way you
+  presented.
+- **One resolution for everything.** The picker after the page counter —
+  `[1] / 5 pages @ [300 dpi]` — sets how many pixels each page is rendered at:
+  **Screen** (the screen's own pixels, 1:1), **Original** (the resolution of the
+  page's images; 72 dpi for pages without any), or 72 to 1200 dpi. Presenting
+  shows that image, scaled to the screen by the browser on the GPU — crisp at a
+  high dpi, visibly pixelated at a low one — and a screenshot saves that same
+  image, ink drawn on at full resolution, with the dpi written into the PNG.
+  There is no other rendering resolution behind the scenes.
 - Nothing is uploaded. Saving is a normal browser download.
 
 ### Knowing what you are presenting
