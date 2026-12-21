@@ -6,10 +6,9 @@ name: dist
 # "Deploy without Git provider" upload expects — no unpacking or
 # re-zipping needed.
 #
-# The deploy job does that upload for you, on request only: run this
-# workflow by hand (Actions → dist → Run workflow) with "Deploy to AWS
-# Amplify" ticked. It needs, under Settings → Secrets and variables →
-# Actions:
+# The deploy job does that upload for you on every push to main, and on a
+# manual run (Actions → dist → Run workflow) with "Deploy to AWS Amplify"
+# ticked. It needs, under Settings → Secrets and variables → Actions:
 #
 #   Secrets    AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
 #              AWS_SESSION_TOKEN (only for temporary credentials)
@@ -139,8 +138,11 @@ jobs:
   deploy:
     name: Deploy to AWS Amplify
     needs: dist
-    # Manual only: never on a push, a tag or a pull request.
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    # Every push to main deploys; so does a manual run with the box ticked.
+    # Tags and pull requests never do.
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy)
     runs-on: ubuntu-latest
     # One deployment at a time; a second run waits rather than racing it.
     concurrency:

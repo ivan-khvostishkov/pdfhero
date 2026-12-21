@@ -1,6 +1,8 @@
 # PDFhero — working rules
 
 - Commit directly to `main` and push. Do not create branches or pull requests.
+  Every push to `main` deploys to Amplify automatically (the `dist` workflow);
+  check the run, do not start a second deploy by hand.
 - Bump `APP_VERSION` in `sw.js` on **every** commit (it is the only version:
   it names the service worker cache, so an unbumped change never reaches
   installed copies). The `dist` workflow fails a push with an unbumped commit.

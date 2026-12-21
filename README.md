@@ -91,8 +91,7 @@ nothing on the critical path that can drop the deck mid-sentence.
   PNG onto a stack; **Save screenshots** writes the whole stack, each file named
   with its capture order, page number and resolution so they sort the way you
   presented.
-- **One resolution for everything.** The picker after the page counter —
-  `[1] / 5 pages @ [300 dpi]` — sets how many pixels each page is rendered at:
+- **One resolution for everything.** The picker after the page field sets how many pixels each page is rendered at:
   **Screen** (the screen's own pixels, 1:1), **Original** (the resolution of the
   page's images; 72 dpi for pages without any), or 72 to 1200 dpi. Presenting
   shows that image, scaled to the screen by the browser on the GPU — crisp at a
@@ -268,8 +267,9 @@ is `index.html`, `manifest.json`, `sw.js`, `pdfcpu.wasm`, `icons/` and
 `deploy/customHttp.yml`; the `dist` GitHub Actions workflow assembles exactly
 that into a zip you can hand straight to a static host.
 
-To deploy that zip to AWS Amplify from GitHub, run the `dist` workflow by hand
-(Actions → dist → Run workflow) with **Deploy to AWS Amplify** ticked. It
+Every push to `main` deploys that zip to AWS Amplify; so does a manual run of
+the `dist` workflow (Actions → dist → Run workflow) with **Deploy to AWS
+Amplify** ticked. It
 does what "Deploy without Git" does in the Amplify console, using the
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` secrets and
 the `AWS_REGION`, `AMPLIFY_APP_ID` and `AMPLIFY_BRANCH_NAME` variables.

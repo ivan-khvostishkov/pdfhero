@@ -359,13 +359,6 @@
 
     /* Right end of the present row: the screenshot resolution, then the
        download it applies to. */
-    /* "/ 5 pages @" between the page field and the resolution. */
-    #page-total {
-      color: #aaa;
-      font-size: 0.9rem;
-      white-space: nowrap;
-    }
-
     /* Right end of the present row: saving the screenshots. */
     #present-controls #btn-download-screenshots { margin-left: auto; }
 
@@ -720,10 +713,8 @@
       <button id="btn-present" aria-keyshortcuts="P"
               title="Present as a hero (P) — with nothing open, a blank A4 page to draw on">Present as a hero</button>
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Page to present from" />
-      <!-- Pages in the document, as the first metadata row counts them, and
-           the resolution every page is rendered at — on screen and in
+      <!-- The resolution every page is rendered at — on screen and in
            screenshots alike. -->
-      <span id="page-total">/ 1 page @</span>
       <select id="screenshot-dpi" aria-label="Rendering resolution"
               title="Resolution pages are rendered at, for presenting and screenshots alike: the screen's own pixels, the document's original resolution, or a fixed dpi">
         <option value="screen" selected>Screen</option>
@@ -3480,12 +3471,6 @@
      * @param {Uint8Array} pdfBytes
      * @returns {Promise<PDFDocumentProxy>}
      */
-    /** "/ 5 pages @" beside the page field; a blank whiteboard is 1 page. */
-    function updatePageTotal() {
-      const n = AppState.pdfJsDoc ? AppState.pageCount : 1;
-      document.getElementById('page-total').textContent = `/ ${n} page${n === 1 ? '' : 's'} @`;
-    }
-
     async function loadPdf(pdfBytes) {
       try {
         const doc = await pdfjsLib.getDocument({ data: new Uint8Array(pdfBytes) }).promise;
@@ -3493,7 +3478,6 @@
         AppState.pageCount = doc.numPages;
         // Update the max value of start-page-input now that we know page count
         document.getElementById('start-page-input').max = doc.numPages;
-        updatePageTotal();
         return doc;
       } catch (err) {
         showError(`Failed to load PDF: ${err.message ?? err}`);
