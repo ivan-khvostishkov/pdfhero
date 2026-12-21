@@ -300,12 +300,6 @@
       color: #e94560;
     }
 
-    /* The letter that presents from the keyboard, marked the way menus mark
-       their access keys. */
-    #btn-present .hotkey {
-      text-decoration-thickness: 2px;
-      text-underline-offset: 3px;
-    }
 
     #btn-present:not(:disabled):hover {
       background: #e94560;
@@ -692,7 +686,7 @@
          right, the screenshot stack's resolution and its download. -->
     <div id="present-controls">
       <button id="btn-present" aria-keyshortcuts="P"
-              title="Present as a hero (P) — with nothing open, a blank A4 page to draw on"><u class="hotkey">P</u>resent as a hero</button>
+              title="Present as a hero (P) — with nothing open, a blank A4 page to draw on">Present as a hero</button>
       <label for="start-page-input">Start page:</label>
       <input type="number" id="start-page-input" value="1" min="1" aria-label="Start page number" />
       <select id="screenshot-dpi" aria-label="Screenshot resolution"
