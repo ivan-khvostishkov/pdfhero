@@ -536,6 +536,26 @@
 
     #btn-about-close:hover, .dialog-close:hover { background: #1a4a7a; }
 
+    /* Phones: the dialog is most of the screen's width, so give the
+       descriptions the room — a narrower key column in smaller type (long
+       keys wrap within it), tighter padding and rows. */
+    @media (max-width: 520px) {
+      /* Centred as is: the desktop's upward nudge would push its top off a
+         phone screen. */
+      #help-dialog { padding: 14px 12px; width: 94vw; transform: none; }
+      #help-dialog .shortcut-row { gap: 8px; font-size: 0.82rem; padding: 1px 0; line-height: 1.3; }
+      #help-dialog .shortcut-key {
+        flex: 0 0 74px;
+        min-width: 0;
+        font-size: 0.72rem;
+        white-space: normal;
+      }
+      #help-dialog h2 { margin-bottom: 4px; }
+      #help-dialog .shortcut-row + h2 { margin-top: 10px; }
+      #help-dialog .dialog-actions { margin-top: 8px; }
+      #help-dialog .ink-swatch { width: 0.8em; height: 0.8em; margin-right: 3px; }
+    }
+
     #help-dialog .dialog-actions {
       display: flex;
       justify-content: flex-end;
@@ -724,7 +744,7 @@
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+C</span><span>Copy the page</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+X</span><span>Cut the page (the next one takes its place)</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+V</span><span>Paste after this page / <b>Ctrl+Shift+V</b> before it</span></div>
-        <div class="shortcut-row"><span class="shortcut-key">1–9, 0</span><span>Ink colour: <span class="ink-swatch" style="background:#e94560" title="1 — red"></span><span class="ink-swatch" style="background:#ff7a3d" title="2 — orange"></span><span class="ink-swatch" style="background:#f5d547" title="3 — yellow"></span><span class="ink-swatch" style="background:#4caf8a" title="4 — green"></span><span class="ink-swatch" style="background:#4a9ede" title="5 — light blue"></span><span class="ink-swatch" style="background:#3a5bd9" title="6 — blue"></span><span class="ink-swatch" style="background:#9b6bdf" title="7 — violet"></span><span class="ink-swatch" style="background:#777777" title="8 — grey"></span><span class="ink-swatch" style="background:#1a1a2e" title="9 — black"></span><span class="ink-swatch" style="background:#ffffff" title="0 — white"></span></span></div>
+        <div class="shortcut-row"><span class="shortcut-key">1–9, 0</span><span><span class="ink-swatch" style="background:#e94560" title="1 — red"></span><span class="ink-swatch" style="background:#ff7a3d" title="2 — orange"></span><span class="ink-swatch" style="background:#f5d547" title="3 — yellow"></span><span class="ink-swatch" style="background:#4caf8a" title="4 — green"></span><span class="ink-swatch" style="background:#4a9ede" title="5 — light blue"></span><span class="ink-swatch" style="background:#3a5bd9" title="6 — blue"></span><span class="ink-swatch" style="background:#9b6bdf" title="7 — violet"></span><span class="ink-swatch" style="background:#777777" title="8 — grey"></span><span class="ink-swatch" style="background:#1a1a2e" title="9 — black"></span><span class="ink-swatch" style="background:#ffffff" title="0 — white"></span></span></div>
 
         <!-- Touch devices have no keyboard: the black margin around the slide
              carries the same actions as the keys above. -->
