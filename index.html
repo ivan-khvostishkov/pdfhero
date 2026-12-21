@@ -186,13 +186,17 @@
 
     /* Header line — names the loaded file. Purely informational: choosing a
        file is #btn-choose-file's job. */
+    /* One line always: fitFileName() shrinks a long name to fit, and below
+       a readable minimum the end gives way to an ellipsis. */
     #metadata-panel .meta-filename {
-      display: inline-block;
+      display: block;
       font-weight: 600;
       font-size: 1rem;
       color: #888;
       margin-bottom: 8px;
-      word-break: break-all;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     #metadata-panel .meta-filename.has-file { color: #e94560; }
@@ -4143,6 +4147,25 @@
      *   stem used for downloads.
      * @returns {Promise<void>}
      */
+    /**
+     * Keep the panel's file name on one line: start at the normal size and
+     * scale the font down until the name fits the panel's width, but not
+     * below 0.5rem (8px) — past that the ellipsis takes over (the full name is in
+     * the tooltip).
+     */
+    function fitFileName() {
+      const el = document.getElementById('meta-filename');
+      el.style.fontSize = '';
+      const full = el.scrollWidth;
+      const room = el.clientWidth;
+      if (full <= room || room === 0) return;
+      const base = parseFloat(getComputedStyle(el).fontSize);
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      el.style.fontSize = `${Math.max(0.5 * rem, Math.floor(base * room / full * 10) / 10)}px`;
+    }
+
+    window.addEventListener('resize', fitFileName);
+
     async function openDocument(pdfBytes, opts) {
       // Any page analysis still running belongs to the previous document.
       const generation = ++AppState.analysisGeneration;
@@ -4168,6 +4191,8 @@
         // Panel header names the document (replaces "No file selected")
         const filenameEl = document.getElementById('meta-filename');
         filenameEl.textContent = opts.displayName;
+        filenameEl.title = opts.displayName;
+        fitFileName();
         filenameEl.classList.add('has-file');
 
         await fillPanel(generation);
