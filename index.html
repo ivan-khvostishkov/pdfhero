@@ -755,8 +755,8 @@
         <div class="shortcut-row"><span class="shortcut-key">→ / Page Down</span><span>Next page</span></div>
         <div class="shortcut-row"><span class="shortcut-key">← / Page Up</span><span>Previous page</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Q</span><span>Exit presenter view</span></div>
-        <div class="shortcut-row"><span class="shortcut-key">E</span><span>Erase all annotations</span></div>
-        <div class="shortcut-row"><span class="shortcut-key">U / Z</span><span>Undo / redo last stroke</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">C / Shift+C</span><span>Clear the ink on this page / on every page</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">U / Z or Y</span><span>Undo / redo last stroke</span></div>
         <div class="shortcut-row"><span class="shortcut-key">S</span><span>Capture screenshot (adds to the download stack)</span></div>
         <div class="shortcut-row"><span class="shortcut-key">M</span><span>Magnifier on / off: press on the slide to see it 3× closer</span></div>
         <div class="shortcut-row"><span class="shortcut-key">R / Shift+R</span><span>Turn the page clockwise / counterclockwise</span></div>
@@ -3388,6 +3388,19 @@
       const ctx = canvas.getContext('2d');
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       updateSaveButton();
+      showCaptureToast(`Ink cleared on page ${page}`);
+    }
+
+    /**
+     * Erase all strokes, and their redo stacks, on every page of the document.
+     */
+    function eraseDocument() {
+      AppState.strokes.clear();
+      AppState.redoStack.clear();
+      const canvas = document.getElementById('annotation-canvas');
+      canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+      updateSaveButton();
+      showCaptureToast(`Ink cleared on all ${AppState.pageCount} page${AppState.pageCount === 1 ? '' : 's'}`);
     }
 
     /**
@@ -5346,12 +5359,17 @@
       PageUp     : () => navigatePage(-1),
       q          : () => exitPresenterView(),
       Q          : () => exitPresenterView(),
-      e          : () => eraseAll(),
-      E          : () => eraseAll(),
+      // C clears the page's ink, Shift+C the whole document's. Redo is Z or
+      // Y: they swap places between English and German keyboards, and either
+      // way one of them sits right by U.
+      c          : () => eraseAll(),
+      C          : () => eraseDocument(),
       u          : () => undo(),
       U          : () => undo(),
       z          : () => redo(),
       Z          : () => redo(),
+      y          : () => redo(),
+      Y          : () => redo(),
       s          : () => captureScreenshot(pdfCanvas, annotationCanvas),
       S          : () => captureScreenshot(pdfCanvas, annotationCanvas),
       r          : () => rotatePage(1),

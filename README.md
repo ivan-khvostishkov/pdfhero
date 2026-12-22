@@ -65,8 +65,8 @@ nothing on the critical path that can drop the deck mid-sentence.
 - **Draw with a finger, a stylus or a mouse** — one pointer-event path for all
   three, with pointer capture so a stroke that strays off the slide keeps
   drawing, and coalesced events so fast strokes stay smooth.
-- **Real undo and redo.** `U` takes the last stroke back, `Z` puts it again;
-  `E` clears the page. Annotations are kept per page, so paging away and back
+- **Real undo and redo.** `U` takes the last stroke back, `Z` or `Y` puts it again;
+  `C` clears the page, `Shift+C` every page. Annotations are kept per page, so paging away and back
   brings your ink with you.
 
 ### Getting your work out
@@ -227,8 +227,8 @@ look it shares with Clark Nova's **CN**.
 | `→` / `Page Down` | Next page |
 | `←` / `Page Up` | Previous page |
 | `Q` | Exit presenter view |
-| `E` | Erase all annotations on the page |
-| `U` / `Z` | Undo / redo the last stroke |
+| `C` / `Shift+C` | Clear the ink on this page / on every page |
+| `U` / `Z` or `Y` | Undo / redo the last stroke (Z and Y swap places on German keyboards; both redo) |
 | `S` | Capture a screenshot onto the download stack |
 | `M` | Magnifier on / off: press on the slide for a 3× lens, sharp and with your ink; drag to move it, release to hide it. Nothing is drawn meanwhile |
 | `R` / `Shift+R` | Turn the page clockwise / counterclockwise |
