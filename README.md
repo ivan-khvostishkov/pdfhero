@@ -230,6 +230,7 @@ look it shares with Clark Nova's **CN**.
 | `C` / `Shift+C` | Clear the ink on this page / on every page |
 | `U` / `Z` or `Y` | Undo / redo the last stroke (Z and Y swap places on German keyboards; both redo) |
 | `S` | Capture a screenshot onto the download stack |
+| `I` | Show the file name, the current page and the page count for a moment |
 | `M` | Magnifier on / off: press on the slide for a 3× lens, sharp and with your ink; drag to move it, release to hide it. Nothing is drawn meanwhile |
 | `R` / `Shift+R` | Turn the page clockwise / counterclockwise |
 | `Ctrl+C` | Copy the page (with its ink) |

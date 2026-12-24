@@ -758,6 +758,7 @@
         <div class="shortcut-row"><span class="shortcut-key">C / Shift+C</span><span>Clear the ink on this page / on every page</span></div>
         <div class="shortcut-row"><span class="shortcut-key">U / Z or Y</span><span>Undo / redo last stroke</span></div>
         <div class="shortcut-row"><span class="shortcut-key">S</span><span>Capture screenshot (adds to the download stack)</span></div>
+        <div class="shortcut-row"><span class="shortcut-key">I</span><span>Show the file name and page number for a moment</span></div>
         <div class="shortcut-row"><span class="shortcut-key">M</span><span>Magnifier on / off: press on the slide to see it 3× closer</span></div>
         <div class="shortcut-row"><span class="shortcut-key">R / Shift+R</span><span>Turn the page clockwise / counterclockwise</span></div>
         <div class="shortcut-row"><span class="shortcut-key">Ctrl+C</span><span>Copy the page</span></div>
@@ -5376,6 +5377,8 @@
       R          : () => rotatePage(-1),
       m          : () => toggleLensMode(),
       M          : () => toggleLensMode(),
+      i          : () => showPageInfo(),
+      I          : () => showPageInfo(),
       // 1…9, 0: ink colour (top row and numeric keypad alike).
       ...Object.fromEntries(Object.keys(INK_PALETTE).map((k) => [k, () => selectInk(k)])),
     };
@@ -5821,7 +5824,7 @@
      * worked and the only running count while presenting.
      * @param {string} message
      */
-    function showCaptureToast(message) {
+    function showCaptureToast(message, ms = 1500) {
       const toast = document.getElementById('capture-toast');
       toast.textContent = message;
       toast.classList.add('visible');
@@ -5829,7 +5832,16 @@
       captureToastTimer = setTimeout(() => {
         toast.classList.remove('visible');
         captureToastTimer = null;
-      }, 1500);
+      }, ms);
+    }
+
+    /**
+     * I: say what is on screen — the file, the page and how many there are —
+     * for a moment, without leaving the slide.
+     */
+    function showPageInfo() {
+      const name = document.getElementById('meta-filename').textContent.trim() || 'Untitled';
+      showCaptureToast(`${name} — page ${AppState.currentPage} of ${AppState.pageCount}`, 3000);
     }
 
     /**
