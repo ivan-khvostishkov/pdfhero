@@ -4216,7 +4216,61 @@
 
     window.addEventListener('resize', fitFileName);
 
-    async function openDocument(pdfBytes, opts) {
+    // ── Documents on their way in ────────────────────────────────
+    //
+    // Opening takes a moment: reading the file, building a PDF from images,
+    // reading its metadata, handing it to PDF.js. Present must not take that
+    // moment for "nothing is open" — it would start a blank whiteboard in
+    // place of the file. So every way in marks itself as opening, and
+    // Present waits for it.
+
+    /** Openings not yet presentable (PDF.js does not have them yet). */
+    const openingsPending = new Set();
+    /** @type {Array<() => void>} */
+    let openingWaiters = [];
+
+    function wakeOpeningWaiters() {
+      if (openingsPending.size > 0) return;
+      const waiters = openingWaiters;
+      openingWaiters = [];
+      for (const resolve of waiters) resolve();
+    }
+
+    /**
+     * Run `fn` as a document being opened. It counts as pending until it
+     * ends or PDF.js has the new document (documentPresentable()), whichever
+     * comes first.
+     * @template T
+     * @param {() => Promise<T>} fn
+     * @returns {Promise<T>}
+     */
+    async function asOpening(fn) {
+      const token = {};
+      openingsPending.add(token);
+      try {
+        return await fn();
+      } finally {
+        openingsPending.delete(token);
+        wakeOpeningWaiters();
+      }
+    }
+
+    /** PDF.js has the document just opened: it can be presented (metadata may still be coming). */
+    function documentPresentable() {
+      openingsPending.clear();
+      wakeOpeningWaiters();
+    }
+
+    /** Resolves once whatever is being opened can be presented. */
+    function whenOpened() {
+      return openingsPending.size === 0 ? Promise.resolve() : new Promise((resolve) => openingWaiters.push(resolve));
+    }
+
+    function openDocument(pdfBytes, opts) {
+      return asOpening(() => openDocumentNow(pdfBytes, opts));
+    }
+
+    async function openDocumentNow(pdfBytes, opts) {
       // Any page analysis still running belongs to the previous document.
       const generation = ++AppState.analysisGeneration;
       AppState.analysis = null;
@@ -4267,6 +4321,12 @@
      * @returns {Promise<void>}  Throws when the bytes cannot be loaded
      */
     async function fillPanel(generation) {
+        // PDF.js first: from here the document can be presented, while the
+        // metadata is still being read.
+        const doc = await loadPdf(AppState.pdfBytes);
+        document.getElementById('btn-present').disabled = false;
+        documentPresentable();
+
         // Extract metadata
         const meta = await extractMetadata(AppState.pdfBytes);
 
@@ -4329,8 +4389,6 @@
         });
         metaSourceEl.replaceChildren(reportLink);
 
-        // Load PDF with PDF.js
-        const doc = await loadPdf(AppState.pdfBytes);
 
         // Ready to present
         document.getElementById('btn-present').disabled = false;
@@ -4394,10 +4452,12 @@
       e.target.value = '';
       if (!file) return;
 
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      await openDocument(bytes, {
-        displayName: file.name,
-        baseName: file.name.replace(/\.pdf$/i, ''),
+      await asOpening(async () => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await openDocument(bytes, {
+          displayName: file.name,
+          baseName: file.name.replace(/\.pdf$/i, ''),
+        });
       });
     });
 
@@ -4409,7 +4469,7 @@
     // what the document is made of is worth a look before going on stage,
     // and P presents.
     if ('launchQueue' in window) {
-      window.launchQueue.setConsumer(async (params) => {
+      window.launchQueue.setConsumer((params) => asOpening(async () => {
         const handles = params.files ?? [];
         if (handles.length === 0) return;
         try {
@@ -4429,7 +4489,7 @@
         } catch (err) {
           showError(`Could not open ${handles.map((h) => h.name).join(', ')}: ${err.message ?? err}`);
         }
-      });
+      }));
     }
 
     // ── Images → PDF ───────────────────────────────────────────────
@@ -4876,7 +4936,11 @@
      * @param {File[]} files
      * @returns {Promise<void>}
      */
-    async function openImages(files) {
+    function openImages(files) {
+      return asOpening(() => openImagesNow(files));
+    }
+
+    async function openImagesNow(files) {
       const label = document.getElementById('btn-choose-images');
       const labelText = label.textContent;
       label.classList.add('busy');
@@ -4937,10 +5001,22 @@
     }
 
     /** Enter full-screen presenter view starting at the chosen page. */
+    /** Set while Present is waiting for a document, so a second P does not queue a second start. */
+    let presentPending = false;
+
     async function enterPresenterView() {
-      // Nothing open: present a blank page to draw on (see openBlankPage).
-      if (!AppState.pdfJsDoc) await openBlankPage();
-      if (!AppState.pdfJsDoc) return;
+      if (AppState.isPresenting || presentPending) return;
+      presentPending = true;
+      try {
+        // A document on its way in is the one to present: wait for it.
+        await whenOpened();
+        // Nothing open and nothing coming: present a blank page to draw on
+        // (see openBlankPage).
+        if (!AppState.pdfJsDoc) await openBlankPage();
+      } finally {
+        presentPending = false;
+      }
+      if (!AppState.pdfJsDoc || AppState.isPresenting) return;
 
       const raw = parseInt(document.getElementById('start-page-input').value, 10);
       AppState.currentPage = Math.max(1, Math.min(isNaN(raw) ? 1 : raw, AppState.pageCount));
